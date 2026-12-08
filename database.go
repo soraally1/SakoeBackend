@@ -24,6 +24,21 @@ func ensureSchema(ctx context.Context, pool *pgxpool.Pool) error {
 		);
 
 		CREATE INDEX IF NOT EXISTS idx_users_email ON users (email);
+
+		CREATE TABLE IF NOT EXISTS update_saldo (
+			adjustment_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+			user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			admin_id UUID REFERENCES users(id) ON DELETE SET NULL,
+			payment_method VARCHAR,
+			proof_url VARCHAR,
+			amount BIGINT NOT NULL CHECK (amount > 0),
+			balance_before BIGINT NOT NULL,
+			balance_after BIGINT NOT NULL,
+			created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+		);
+
+		CREATE INDEX IF NOT EXISTS idx_update_saldo_user ON update_saldo (user_id);
+		CREATE INDEX IF NOT EXISTS idx_update_saldo_created ON update_saldo (created_at DESC);
 	`)
 	return err
 }
