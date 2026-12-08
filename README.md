@@ -17,7 +17,7 @@ Start the server:
 
 ```bash
 go mod tidy
-go run .
+go run ./cmd/server
 ```
 
 The server creates the required `pgcrypto` extension, `users` table, and `update_saldo` table on startup.
