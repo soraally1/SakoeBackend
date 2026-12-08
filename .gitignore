@@ -5,6 +5,9 @@
 *.pem
 *.key
 
+# Vercel
+.vercel
+
 # Go build & test artifacts
 /sakoebackend
 *.exe
