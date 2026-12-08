@@ -78,8 +78,8 @@ func (h *AuthHandler) register(w http.ResponseWriter, r *http.Request) {
 	if req.IsMerchant && req.Role == "USER" {
 		req.Role = "MERCHANT"
 	}
-	if req.Role != "USER" && req.Role != "MERCHANT" && req.Role != "ADMIN" {
-		writeJSON(w, http.StatusBadRequest, errorResponse{"role must be USER, MERCHANT, or ADMIN"})
+	if req.Role != "USER" && req.Role != "MERCHANT" {
+		writeJSON(w, http.StatusBadRequest, errorResponse{"role must be USER or MERCHANT"})
 		return
 	}
 
