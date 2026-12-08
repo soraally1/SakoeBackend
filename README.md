@@ -1,31 +1,54 @@
 # Sakoe Backend
 
-Go HTTP backend for user registration and login using PostgreSQL.
+Go HTTP backend for user registration, login, and protected admin operations using PostgreSQL.
 
-## Environment
+## Local Development
 
-Copy `.env.example` to `.env` and set the database URL and JWT secret:
+Create an uncommitted `.env` file (ignored by Git) with your local or Supabase PostgreSQL credentials:
 
 ```env
 DATABASE_URL=postgresql://postgres:password@localhost:5432/sakoe
 JWT_SECRET=replace-with-a-long-random-secret
 PORT=8080
+CORS_ORIGIN=*
 ```
 
 Start the server:
 
-```powershell
+```bash
 go mod tidy
 go run .
 ```
 
-The server creates the required `pgcrypto` extension and `users` table on startup.
+The server creates the required `pgcrypto` extension, `users` table, and `update_saldo` table on startup.
+
+## Deploy to Vercel
+
+This project includes a Vercel Go serverless entrypoint at `api/index.go` and rewrite rules in `vercel.json`.
+
+### 1. Set Environment Variables in Vercel
+
+In **Vercel Project Settings -> Environment Variables**, add:
+
+- `DATABASE_URL` — Use your **Supabase Transaction Pooler** connection string (port `6543`, IPv4-compatible for Vercel serverless) instead of the direct IPv6-only `db.*.supabase.co:5432` host.
+- `JWT_SECRET` — A long, random production secret string.
+- `CORS_ORIGIN` *(optional)* — Allowed frontend origin (defaults to `*`).
+
+### 2. Deploy
+
+- **GitHub Integration**: Import `SakoeBackend` in Vercel and deploy from the `Production` branch (Vercel automatically detects `api/index.go` and `go.mod`).
+- **Vercel CLI**:
+
+```bash
+vercel --prod
+```
 
 ## API
 
-### Health
+### Root & Health
 
-`GET /api/health`
+- `GET /` — Returns service status (`{"service":"sakoe-backend","status":"ok"}`)
+- `GET /api/health` — Returns health check (`{"status":"ok"}`)
 
 ### Register
 

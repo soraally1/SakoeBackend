@@ -1,12 +1,41 @@
-package main
+package server
 
 import (
 	"context"
+	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-func ensureSchema(ctx context.Context, pool *pgxpool.Pool) error {
+// NewPool configures and validates a serverless-safe PostgreSQL connection pool.
+func NewPool(ctx context.Context, databaseURL string) (*pgxpool.Pool, error) {
+	config, err := pgxpool.ParseConfig(databaseURL)
+	if err != nil {
+		return nil, err
+	}
+
+	// Simple protocol avoids prepared-statement collisions behind PgBouncer / Supabase Transaction Pooler (:6543).
+	config.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeSimpleProtocol
+	config.MaxConns = 4
+	config.MaxConnIdleTime = 30 * time.Second
+	config.MaxConnLifetime = 5 * time.Minute
+
+	pool, err := pgxpool.NewWithConfig(ctx, config)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := pool.Ping(ctx); err != nil {
+		pool.Close()
+		return nil, err
+	}
+
+	return pool, nil
+}
+
+// EnsureSchema creates required extensions, tables, and indexes if missing.
+func EnsureSchema(ctx context.Context, pool *pgxpool.Pool) error {
 	_, err := pool.Exec(ctx, `
 		CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
