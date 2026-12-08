@@ -1,0 +1,206 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/golang-jwt/jwt/v5"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"golang.org/x/crypto/bcrypt"
+)
+
+type AuthHandler struct {
+	db        *pgxpool.Pool
+	jwtSecret []byte
+}
+
+type RegisterRequest struct {
+	Username   string `json:"username"`
+	Email      string `json:"email"`
+	Password   string `json:"password"`
+	Role       string `json:"role"`
+	IsMerchant bool   `json:"is_merchant"`
+}
+
+type LoginRequest struct {
+	Email    string `json:"email"`
+	Password string `json:"password"`
+}
+
+type AuthUser struct {
+	ID         string `json:"id"`
+	Username   string `json:"username"`
+	Email      string `json:"email"`
+	Role       string `json:"role"`
+	IsMerchant bool   `json:"is_merchant"`
+	Balance    int64  `json:"balance"`
+}
+
+type AuthResponse struct {
+	Token string   `json:"token"`
+	User  AuthUser `json:"user"`
+}
+
+type errorResponse struct {
+	Error string `json:"error"`
+}
+
+func (h *AuthHandler) register(w http.ResponseWriter, r *http.Request) {
+	var req RegisterRequest
+	if err := decodeJSON(w, r, &req); err != nil {
+		return
+	}
+
+	req.Username = strings.TrimSpace(req.Username)
+	req.Email = strings.ToLower(strings.TrimSpace(req.Email))
+	if req.Username == "" || req.Email == "" || req.Password == "" {
+		writeJSON(w, http.StatusBadRequest, errorResponse{"username, email, and password are required"})
+		return
+	}
+	if len(req.Password) < 8 {
+		writeJSON(w, http.StatusBadRequest, errorResponse{"password must be at least 8 characters"})
+		return
+	}
+
+	req.Role = strings.ToUpper(strings.TrimSpace(req.Role))
+	if req.Role == "" {
+		req.Role = "MERCHANT"
+		if !req.IsMerchant {
+			req.Role = "USER"
+		}
+	}
+	if req.IsMerchant && req.Role == "USER" {
+		req.Role = "MERCHANT"
+	}
+	if req.Role != "USER" && req.Role != "MERCHANT" && req.Role != "ADMIN" {
+		writeJSON(w, http.StatusBadRequest, errorResponse{"role must be USER, MERCHANT, or ADMIN"})
+		return
+	}
+
+	passwordHash, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, errorResponse{"failed to secure password"})
+		return
+	}
+
+	var user AuthUser
+	err = h.db.QueryRow(r.Context(), `
+		INSERT INTO users (username, email, password_hash, role, is_merchant, balance)
+		VALUES ($1, $2, $3, $4, $5, 0)
+		RETURNING id::text, username, email, role, is_merchant, balance
+	`, req.Username, req.Email, string(passwordHash), req.Role, req.IsMerchant).Scan(
+		&user.ID, &user.Username, &user.Email, &user.Role, &user.IsMerchant, &user.Balance,
+	)
+	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+			writeJSON(w, http.StatusConflict, errorResponse{"username or email already exists"})
+			return
+		}
+		writeJSON(w, http.StatusInternalServerError, errorResponse{"failed to create account"})
+		return
+	}
+
+	token, err := h.createToken(user)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, errorResponse{"failed to create token"})
+		return
+	}
+
+	writeJSON(w, http.StatusCreated, AuthResponse{Token: token, User: user})
+}
+
+func (h *AuthHandler) login(w http.ResponseWriter, r *http.Request) {
+	var req LoginRequest
+	if err := decodeJSON(w, r, &req); err != nil {
+		return
+	}
+
+	req.Email = strings.ToLower(strings.TrimSpace(req.Email))
+	if req.Email == "" || req.Password == "" {
+		writeJSON(w, http.StatusBadRequest, errorResponse{"email and password are required"})
+		return
+	}
+
+	var user AuthUser
+	var passwordHash string
+	err := h.db.QueryRow(r.Context(), `
+		SELECT id::text, username, email, password_hash, role, is_merchant, balance
+		FROM users
+		WHERE email = $1
+	`, req.Email).Scan(
+		&user.ID,
+		&user.Username,
+		&user.Email,
+		&passwordHash,
+		&user.Role,
+		&user.IsMerchant,
+		&user.Balance,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		writeJSON(w, http.StatusUnauthorized, errorResponse{"invalid email or password"})
+		return
+	}
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, errorResponse{"failed to authenticate"})
+		return
+	}
+
+	if err := bcrypt.CompareHashAndPassword([]byte(passwordHash), []byte(req.Password)); err != nil {
+		writeJSON(w, http.StatusUnauthorized, errorResponse{"invalid email or password"})
+		return
+	}
+
+	_, _ = h.db.Exec(r.Context(), `
+		UPDATE users
+		SET last_access_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+		WHERE id = $1
+	`, user.ID)
+
+	token, err := h.createToken(user)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, errorResponse{"failed to create token"})
+		return
+	}
+
+	writeJSON(w, http.StatusOK, AuthResponse{Token: token, User: user})
+}
+
+func (h *AuthHandler) createToken(user AuthUser) (string, error) {
+	claims := jwt.MapClaims{
+		"sub":  user.ID,
+		"email": user.Email,
+		"role": user.Role,
+		"exp":  time.Now().Add(24 * time.Hour).Unix(),
+		"iat":  time.Now().Unix(),
+	}
+
+	return jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(h.jwtSecret)
+}
+
+func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) error {
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(dst); err != nil {
+		writeJSON(w, http.StatusBadRequest, errorResponse{"invalid JSON request body"})
+		return err
+	}
+	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		writeJSON(w, http.StatusBadRequest, errorResponse{"request body must contain one JSON object"})
+		return errors.New("unexpected trailing JSON")
+	}
+	return nil
+}
+
+func writeJSON(w http.ResponseWriter, status int, payload any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(payload)
+}
