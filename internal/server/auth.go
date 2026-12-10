@@ -172,6 +172,52 @@ func (h *AuthHandler) login(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, AuthResponse{Token: token, User: user})
 }
 
+func (h *AuthHandler) me(w http.ResponseWriter, r *http.Request) {
+	authorization := r.Header.Get("Authorization")
+	if !strings.HasPrefix(authorization, "Bearer ") {
+		writeJSON(w, http.StatusUnauthorized, errorResponse{"authorization bearer token is required"})
+		return
+	}
+
+	tokenString := strings.TrimSpace(strings.TrimPrefix(authorization, "Bearer "))
+	token, err := jwt.Parse(tokenString, func(token *jwt.Token) (any, error) {
+		if token.Method != jwt.SigningMethodHS256 {
+			return nil, jwt.ErrSignatureInvalid
+		}
+		return h.jwtSecret, nil
+	})
+	if err != nil || !token.Valid {
+		writeJSON(w, http.StatusUnauthorized, errorResponse{"invalid or expired token"})
+		return
+	}
+
+	claims, ok := token.Claims.(jwt.MapClaims)
+	if !ok {
+		writeJSON(w, http.StatusUnauthorized, errorResponse{"invalid token claims"})
+		return
+	}
+	userID, _ := claims["sub"].(string)
+
+	var user AuthUser
+	err = h.db.QueryRow(r.Context(), `
+		SELECT id::text, username, email, role, is_merchant, balance
+		FROM users
+		WHERE id = $1
+	`, userID).Scan(
+		&user.ID, &user.Username, &user.Email, &user.Role, &user.IsMerchant, &user.Balance,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		writeJSON(w, http.StatusNotFound, errorResponse{"user not found"})
+		return
+	}
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, errorResponse{"failed to load user profile"})
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{"user": user})
+}
+
 func (h *AuthHandler) createToken(user AuthUser) (string, error) {
 	claims := jwt.MapClaims{
 		"sub":   user.ID,

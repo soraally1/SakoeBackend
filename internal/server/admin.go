@@ -21,10 +21,10 @@ type UpdateUserRequest struct {
 }
 
 type AdminStats struct {
-	TotalUsers     int64 `json:"total_users"`
-	MerchantUsers  int64 `json:"merchant_users"`
-	AdminUsers     int64 `json:"admin_users"`
-	UserAccounts   int64 `json:"user_accounts"`
+	TotalUsers    int64 `json:"total_users"`
+	MerchantUsers int64 `json:"merchant_users"`
+	AdminUsers    int64 `json:"admin_users"`
+	UserAccounts  int64 `json:"user_accounts"`
 }
 
 type TopUpRequest struct {
@@ -191,7 +191,7 @@ func (h *AdminHandler) topUp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	id := r.PathValue("id")
+	identifier := strings.TrimSpace(r.PathValue("id"))
 	paymentMethod := strings.TrimSpace(req.PaymentMethod)
 	proofURL := strings.TrimSpace(req.ProofURL)
 
@@ -202,15 +202,15 @@ func (h *AdminHandler) topUp(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback(r.Context())
 
+	var targetID, username, email, role string
 	var balanceBefore, balanceAfter int64
-	var username, email, role string
 	var isMerchant bool
 	if err := tx.QueryRow(r.Context(), `
-		SELECT username, email, role, is_merchant, balance
+		SELECT id::text, username, email, role, is_merchant, balance
 		FROM users
-		WHERE id = $1
+		WHERE id::text = $1 OR LOWER(username) = LOWER($1) OR LOWER(email) = LOWER($1)
 		FOR UPDATE
-	`, id).Scan(&username, &email, &role, &isMerchant, &balanceBefore); err != nil {
+	`, identifier).Scan(&targetID, &username, &email, &role, &isMerchant, &balanceBefore); err != nil {
 		writeJSON(w, http.StatusNotFound, errorResponse{"user not found"})
 		return
 	}
@@ -225,7 +225,7 @@ func (h *AdminHandler) topUp(w http.ResponseWriter, r *http.Request) {
 		UPDATE users
 		SET balance = $1, updated_at = CURRENT_TIMESTAMP
 		WHERE id = $2
-	`, balanceAfter, id); err != nil {
+	`, balanceAfter, targetID); err != nil {
 		writeJSON(w, http.StatusInternalServerError, errorResponse{"failed to update balance"})
 		return
 	}
@@ -252,7 +252,7 @@ func (h *AdminHandler) topUp(w http.ResponseWriter, r *http.Request) {
 	if _, err := tx.Exec(r.Context(), `
 		INSERT INTO update_saldo (user_id, admin_id, payment_method, proof_url, amount, balance_before, balance_after)
 		VALUES ($1, $2, $3, $4, $5, $6, $7)
-	`, id, adminUUID, paymentMethod, proofURL, req.Amount, balanceBefore, balanceAfter); err != nil {
+	`, targetID, adminUUID, paymentMethod, proofURL, req.Amount, balanceBefore, balanceAfter); err != nil {
 		writeJSON(w, http.StatusInternalServerError, errorResponse{"failed to record top-up"})
 		return
 	}
@@ -265,12 +265,12 @@ func (h *AdminHandler) topUp(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status": "success",
 		"user": map[string]any{
-			"id": id, "username": username, "email": email, "role": role,
+			"id": targetID, "username": username, "email": email, "role": role,
 			"is_merchant": isMerchant,
 		},
-		"amount": req.Amount,
+		"amount":         req.Amount,
 		"balance_before": balanceBefore,
-		"balance_after": balanceAfter,
+		"balance_after":  balanceAfter,
 	})
 }
 
@@ -289,4 +289,63 @@ func (h *AdminHandler) stats(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, stats)
+}
+
+func (h *AdminHandler) listTopUps(w http.ResponseWriter, r *http.Request) {
+	rows, err := h.db.Query(r.Context(), `
+		SELECT
+			s.adjustment_id::text,
+			s.user_id::text,
+			u.username AS user_username,
+			u.email AS user_email,
+			COALESCE(a.username, 'System') AS admin_username,
+			COALESCE(s.payment_method, ''),
+			COALESCE(s.proof_url, ''),
+			s.amount,
+			s.balance_before,
+			s.balance_after,
+			s.created_at
+		FROM update_saldo s
+		JOIN users u ON s.user_id = u.id
+		LEFT JOIN users a ON s.admin_id = a.id
+		ORDER BY s.created_at DESC
+	`)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, errorResponse{"failed to load top-up history"})
+		return
+	}
+	defer rows.Close()
+
+	topups := make([]map[string]any, 0)
+	for rows.Next() {
+		var adjID, userID, userUsername, userEmail, adminUsername, paymentMethod, proofURL string
+		var amount, balanceBefore, balanceAfter int64
+		var createdAt any
+		if err := rows.Scan(
+			&adjID, &userID, &userUsername, &userEmail, &adminUsername,
+			&paymentMethod, &proofURL, &amount, &balanceBefore, &balanceAfter, &createdAt,
+		); err != nil {
+			writeJSON(w, http.StatusInternalServerError, errorResponse{"failed to read top-up history"})
+			return
+		}
+		topups = append(topups, map[string]any{
+			"adjustment_id":  adjID,
+			"user_id":        userID,
+			"user_username":  userUsername,
+			"user_email":     userEmail,
+			"admin_username": adminUsername,
+			"payment_method": paymentMethod,
+			"proof_url":      proofURL,
+			"amount":         amount,
+			"balance_before": balanceBefore,
+			"balance_after":  balanceAfter,
+			"created_at":     createdAt,
+		})
+	}
+	if err := rows.Err(); err != nil {
+		writeJSON(w, http.StatusInternalServerError, errorResponse{"failed to read top-up history"})
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{"topups": topups})
 }
