@@ -33,14 +33,12 @@ func NewHandler(pool *pgxpool.Pool, jwtSecret []byte) http.Handler {
 	mux.HandleFunc("GET /api/health", healthHandler)
 	mux.HandleFunc("POST /api/auth/register", auth.register)
 	mux.HandleFunc("POST /api/auth/login", auth.login)
-	mux.HandleFunc("GET /api/auth/me", auth.me) // <-- TAMBAHKAN INI
 	mux.HandleFunc("GET /api/admin/stats", admin.requireAdmin(admin.stats))
 	mux.HandleFunc("GET /api/admin/users", admin.requireAdmin(admin.listUsers))
 	mux.HandleFunc("GET /api/admin/users/{id}", admin.requireAdmin(admin.getUser))
 	mux.HandleFunc("PATCH /api/admin/users/{id}", admin.requireAdmin(admin.updateUser))
 	mux.HandleFunc("POST /api/admin/users/{id}/topup", admin.requireAdmin(admin.topUp))
 	mux.HandleFunc("DELETE /api/admin/users/{id}", admin.requireAdmin(admin.deleteUser))
-	mux.HandleFunc("GET /api/admin/topups", admin.requireAdmin(admin.listTopUps)) // <-- TAMBAHKAN INI
 
 	return withCORS(mux)
 }
