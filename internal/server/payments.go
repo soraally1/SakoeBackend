@@ -112,20 +112,20 @@ func (h *PaymentHandler) create(w http.ResponseWriter, r *http.Request) {
 	defer tx.Rollback(ctx)
 
 	receiverSelector := req.ReceiverID
-	receiverColumn := "user_id::text"
+	receiverWhere := "(user_id::text = $1 OR sakoe_number = $1)"
 	if req.ReceiverUsername != "" {
 		receiverSelector = req.ReceiverUsername
-		receiverColumn = "username"
+		receiverWhere = "username = $1"
 	} else if req.Email != "" {
 		receiverSelector = req.Email
-		receiverColumn = "email"
+		receiverWhere = "email = $1"
 	}
 
 	var receiverID string
 	if err := tx.QueryRow(ctx, `
 		SELECT user_id::text
 		FROM users
-		WHERE `+receiverColumn+` = $1
+		WHERE `+receiverWhere+`
 	`, receiverSelector).Scan(&receiverID); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			writeJSON(w, http.StatusNotFound, errorResponse{"receiver not found"})

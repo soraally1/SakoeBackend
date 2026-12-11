@@ -80,18 +80,18 @@ func lookupUserInTx(ctx context.Context, tx pgx.Tx, userID, username, email stri
 		return "", "", http.StatusBadRequest, "provide exactly one of id, username, or email"
 	}
 
-	col := "user_id::text"
+	whereClause := "(user_id::text = $1 OR sakoe_number = $1)"
 	val := userID
 	if username != "" {
-		col = "username"
+		whereClause = "username = $1"
 		val = username
 	} else if email != "" {
-		col = "email"
+		whereClause = "email = $1"
 		val = email
 	}
 
 	var id, uname string
-	if err := tx.QueryRow(ctx, `SELECT user_id::text, username FROM users WHERE `+col+` = $1`, val).Scan(&id, &uname); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT user_id::text, username FROM users WHERE `+whereClause, val).Scan(&id, &uname); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return "", "", http.StatusNotFound, "user not found"
 		}

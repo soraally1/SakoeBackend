@@ -34,12 +34,13 @@ type LoginRequest struct {
 }
 
 type AuthUser struct {
-	ID         string `json:"id"`
-	Username   string `json:"username"`
-	Email      string `json:"email"`
-	Role       string `json:"role"`
-	IsMerchant bool   `json:"is_merchant"`
-	Balance    int64  `json:"balance"`
+	ID          string `json:"id"`
+	SakoeNumber string `json:"sakoe_number"`
+	Username    string `json:"username"`
+	Email       string `json:"email"`
+	Role        string `json:"role"`
+	IsMerchant  bool   `json:"is_merchant"`
+	Balance     int64  `json:"balance"`
 }
 
 type AuthResponse struct {
@@ -93,9 +94,9 @@ func (h *AuthHandler) register(w http.ResponseWriter, r *http.Request) {
 	err = h.db.QueryRow(r.Context(), `
 		INSERT INTO users (username, email, password_hash, role, is_merchant, balance, created_at, updated_at)
 		VALUES ($1, $2, $3, $4, $5, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-		RETURNING user_id::text, username, email, role, is_merchant, balance
+		RETURNING user_id::text, COALESCE(sakoe_number, ''), username, email, role, is_merchant, balance
 	`, req.Username, req.Email, string(passwordHash), req.Role, req.IsMerchant).Scan(
-		&user.ID, &user.Username, &user.Email, &user.Role, &user.IsMerchant, &user.Balance,
+		&user.ID, &user.SakoeNumber, &user.Username, &user.Email, &user.Role, &user.IsMerchant, &user.Balance,
 	)
 	if err != nil {
 		var pgErr *pgconn.PgError
@@ -131,11 +132,12 @@ func (h *AuthHandler) login(w http.ResponseWriter, r *http.Request) {
 	var user AuthUser
 	var passwordHash string
 	err := h.db.QueryRow(r.Context(), `
-		SELECT user_id::text, username, email, password_hash, role, is_merchant, balance
+		SELECT user_id::text, COALESCE(sakoe_number, ''), username, email, password_hash, role, is_merchant, balance
 		FROM users
 		WHERE email = $1
 	`, req.Email).Scan(
 		&user.ID,
+		&user.SakoeNumber,
 		&user.Username,
 		&user.Email,
 		&passwordHash,

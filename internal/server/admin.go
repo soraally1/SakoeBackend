@@ -65,7 +65,7 @@ func (h *AdminHandler) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
 
 func (h *AdminHandler) listUsers(w http.ResponseWriter, r *http.Request) {
 	rows, err := h.db.Query(r.Context(), `
-		SELECT user_id::text, username, email, role, is_merchant, balance,
+		SELECT user_id::text, COALESCE(sakoe_number, ''), username, email, role, is_merchant, balance,
 		       created_at, updated_at, last_access_at
 		FROM users
 		ORDER BY created_at DESC
@@ -78,18 +78,18 @@ func (h *AdminHandler) listUsers(w http.ResponseWriter, r *http.Request) {
 
 	users := make([]map[string]any, 0)
 	for rows.Next() {
-		var id, username, email, role string
+		var id, sakoeNumber, username, email, role string
 		var isMerchant bool
 		var balance int64
 		var createdAt, updatedAt any
 		var lastAccessAt any
-		if err := rows.Scan(&id, &username, &email, &role, &isMerchant, &balance,
+		if err := rows.Scan(&id, &sakoeNumber, &username, &email, &role, &isMerchant, &balance,
 			&createdAt, &updatedAt, &lastAccessAt); err != nil {
 			writeJSON(w, http.StatusInternalServerError, errorResponse{"failed to read users"})
 			return
 		}
 		users = append(users, map[string]any{
-			"id": id, "username": username, "email": email, "role": role,
+			"id": id, "sakoe_number": sakoeNumber, "username": username, "email": email, "role": role,
 			"is_merchant": isMerchant, "balance": balance,
 			"created_at": createdAt, "updated_at": updatedAt,
 			"last_access_at": lastAccessAt,
@@ -106,16 +106,16 @@ func (h *AdminHandler) listUsers(w http.ResponseWriter, r *http.Request) {
 func (h *AdminHandler) getUser(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var user map[string]any
-	var userID, username, email, role string
+	var userID, sakoeNumber, username, email, role string
 	var isMerchant bool
 	var balance int64
 	var createdAt, updatedAt, lastAccessAt any
 
 	err := h.db.QueryRow(r.Context(), `
-		SELECT user_id::text, username, email, role, is_merchant, balance,
+		SELECT user_id::text, COALESCE(sakoe_number, ''), username, email, role, is_merchant, balance,
 		       created_at, updated_at, last_access_at
-		FROM users WHERE user_id = $1
-	`, id).Scan(&userID, &username, &email, &role, &isMerchant, &balance,
+		FROM users WHERE user_id::text = $1 OR sakoe_number = $1
+	`, id).Scan(&userID, &sakoeNumber, &username, &email, &role, &isMerchant, &balance,
 		&createdAt, &updatedAt, &lastAccessAt)
 	if err != nil {
 		writeJSON(w, http.StatusNotFound, errorResponse{"user not found"})
@@ -123,7 +123,7 @@ func (h *AdminHandler) getUser(w http.ResponseWriter, r *http.Request) {
 	}
 
 	user = map[string]any{
-		"id": userID, "username": username, "email": email, "role": role,
+		"id": userID, "sakoe_number": sakoeNumber, "username": username, "email": email, "role": role,
 		"is_merchant": isMerchant, "balance": balance,
 		"created_at": createdAt, "updated_at": updatedAt,
 		"last_access_at": lastAccessAt,
@@ -203,14 +203,14 @@ func (h *AdminHandler) topUp(w http.ResponseWriter, r *http.Request) {
 	defer tx.Rollback(r.Context())
 
 	var balanceBefore, balanceAfter int64
-	var username, email, role string
+	var targetUserID, username, email, role string
 	var isMerchant bool
 	if err := tx.QueryRow(r.Context(), `
-		SELECT username, email, role, is_merchant, balance
+		SELECT user_id::text, username, email, role, is_merchant, balance
 		FROM users
-		WHERE user_id = $1
+		WHERE user_id::text = $1 OR sakoe_number = $1
 		FOR UPDATE
-	`, id).Scan(&username, &email, &role, &isMerchant, &balanceBefore); err != nil {
+	`, id).Scan(&targetUserID, &username, &email, &role, &isMerchant, &balanceBefore); err != nil {
 		writeJSON(w, http.StatusNotFound, errorResponse{"user not found"})
 		return
 	}
@@ -225,7 +225,7 @@ func (h *AdminHandler) topUp(w http.ResponseWriter, r *http.Request) {
 		UPDATE users
 		SET balance = $1, updated_at = CURRENT_TIMESTAMP
 		WHERE user_id = $2
-	`, balanceAfter, id); err != nil {
+	`, balanceAfter, targetUserID); err != nil {
 		writeJSON(w, http.StatusInternalServerError, errorResponse{"failed to update balance"})
 		return
 	}
@@ -252,7 +252,7 @@ func (h *AdminHandler) topUp(w http.ResponseWriter, r *http.Request) {
 	if _, err := tx.Exec(r.Context(), `
 		INSERT INTO update_saldo (user_id, admin_id, payment_method, proof_url, amount, balance_before, balance_after)
 		VALUES ($1, $2, $3, $4, $5, $6, $7)
-	`, id, adminUUID, paymentMethod, proofURL, req.Amount, balanceBefore, balanceAfter); err != nil {
+	`, targetUserID, adminUUID, paymentMethod, proofURL, req.Amount, balanceBefore, balanceAfter); err != nil {
 		writeJSON(w, http.StatusInternalServerError, errorResponse{"failed to record top-up"})
 		return
 	}

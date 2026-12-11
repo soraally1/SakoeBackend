@@ -182,6 +182,12 @@ func EnsureSchema(ctx context.Context, pool *pgxpool.Pool) error {
 			END IF;
 		END $$;
 
+		CREATE SEQUENCE IF NOT EXISTS sakoe_number_seq START WITH 230100001;
+		ALTER TABLE users ADD COLUMN IF NOT EXISTS sakoe_number VARCHAR(20);
+		ALTER TABLE users ALTER COLUMN sakoe_number SET DEFAULT nextval('sakoe_number_seq')::text;
+		UPDATE users SET sakoe_number = nextval('sakoe_number_seq')::text WHERE sakoe_number IS NULL;
+		CREATE UNIQUE INDEX IF NOT EXISTS idx_users_sakoe_number ON users (sakoe_number);
+
 		ALTER TABLE users ALTER COLUMN created_at SET DEFAULT CURRENT_TIMESTAMP;
 		ALTER TABLE users ALTER COLUMN updated_at SET DEFAULT CURRENT_TIMESTAMP;
 		ALTER TABLE update_saldo ALTER COLUMN created_at SET DEFAULT CURRENT_TIMESTAMP;
