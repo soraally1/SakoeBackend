@@ -182,6 +182,16 @@ func EnsureSchema(ctx context.Context, pool *pgxpool.Pool) error {
 			END IF;
 		END $$;
 
+		ALTER TABLE users ALTER COLUMN created_at SET DEFAULT CURRENT_TIMESTAMP;
+		ALTER TABLE users ALTER COLUMN updated_at SET DEFAULT CURRENT_TIMESTAMP;
+		ALTER TABLE update_saldo ALTER COLUMN created_at SET DEFAULT CURRENT_TIMESTAMP;
+		ALTER TABLE split_bills ALTER COLUMN created_at SET DEFAULT CURRENT_TIMESTAMP;
+		ALTER TABLE split_bills ALTER COLUMN updated_at SET DEFAULT CURRENT_TIMESTAMP;
+		ALTER TABLE split_participants ALTER COLUMN created_at SET DEFAULT CURRENT_TIMESTAMP;
+		ALTER TABLE split_participants ALTER COLUMN updated_at SET DEFAULT CURRENT_TIMESTAMP;
+		ALTER TABLE qr_codes ALTER COLUMN created_at SET DEFAULT CURRENT_TIMESTAMP;
+		ALTER TABLE transactions ALTER COLUMN created_at SET DEFAULT CURRENT_TIMESTAMP;
+
 		CREATE INDEX IF NOT EXISTS idx_transactions_sender_created
 			ON transactions (sender_id, created_at DESC);
 		CREATE INDEX IF NOT EXISTS idx_transactions_receiver_created

@@ -91,8 +91,8 @@ func (h *AuthHandler) register(w http.ResponseWriter, r *http.Request) {
 
 	var user AuthUser
 	err = h.db.QueryRow(r.Context(), `
-		INSERT INTO users (username, email, password_hash, role, is_merchant, balance)
-		VALUES ($1, $2, $3, $4, $5, 0)
+		INSERT INTO users (username, email, password_hash, role, is_merchant, balance, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
 		RETURNING user_id::text, username, email, role, is_merchant, balance
 	`, req.Username, req.Email, string(passwordHash), req.Role, req.IsMerchant).Scan(
 		&user.ID, &user.Username, &user.Email, &user.Role, &user.IsMerchant, &user.Balance,
