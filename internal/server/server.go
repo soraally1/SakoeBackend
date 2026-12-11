@@ -31,6 +31,9 @@ func NewHandler(pool *pgxpool.Pool, jwtSecret []byte) http.Handler {
 		db:        pool,
 		jwtSecret: jwtSecret,
 	}
+	qr := &QRHandler{
+		db: pool,
+	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", rootHandler)
@@ -39,6 +42,10 @@ func NewHandler(pool *pgxpool.Pool, jwtSecret []byte) http.Handler {
 	mux.HandleFunc("POST /api/auth/login", auth.login)
 	mux.HandleFunc("POST /api/payments", payments.requireAuth(payments.create))
 	mux.HandleFunc("GET /api/payments/history", payments.requireAuth(payments.history))
+	mux.HandleFunc("POST /api/qr", payments.requireAuth(qr.create))
+	mux.HandleFunc("GET /api/qr", payments.requireAuth(qr.listMine))
+	mux.HandleFunc("GET /api/qr/{token}", payments.requireAuth(qr.resolve))
+	mux.HandleFunc("POST /api/qr/{token}/pay", payments.requireAuth(qr.pay))
 	mux.HandleFunc("GET /api/admin/stats", admin.requireAdmin(admin.stats))
 	mux.HandleFunc("GET /api/admin/users", admin.requireAdmin(admin.listUsers))
 	mux.HandleFunc("GET /api/admin/users/{id}", admin.requireAdmin(admin.getUser))

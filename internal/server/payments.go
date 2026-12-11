@@ -35,6 +35,7 @@ type Payment struct {
 	Type       string    `json:"type"`
 	Note       string    `json:"note,omitempty"`
 	Status     string    `json:"status"`
+	QRID       string    `json:"qr_id,omitempty"`
 	CreatedAt  time.Time `json:"created_at"`
 	Direction  string    `json:"direction,omitempty"`
 }
@@ -230,7 +231,7 @@ func (h *PaymentHandler) history(w http.ResponseWriter, r *http.Request) {
 	userID, _ := r.Context().Value(paymentUserIDKey{}).(string)
 	rows, err := h.db.Query(r.Context(), `
 		SELECT id::text, sender_id::text, receiver_id::text, amount, type,
-		       COALESCE(note, ''), status, created_at,
+		       COALESCE(note, ''), status, COALESCE(qr_id::text, ''), created_at,
 		       CASE WHEN sender_id::text = $1 THEN 'SENT' ELSE 'RECEIVED' END
 		FROM transactions
 		WHERE sender_id::text = $1 OR receiver_id::text = $1
@@ -247,7 +248,7 @@ func (h *PaymentHandler) history(w http.ResponseWriter, r *http.Request) {
 		var payment Payment
 		if err := rows.Scan(
 			&payment.ID, &payment.SenderID, &payment.ReceiverID, &payment.Amount,
-			&payment.Type, &payment.Note, &payment.Status, &payment.CreatedAt,
+			&payment.Type, &payment.Note, &payment.Status, &payment.QRID, &payment.CreatedAt,
 			&payment.Direction,
 		); err != nil {
 			writeJSON(w, http.StatusInternalServerError, errorResponse{"failed to read payment history"})

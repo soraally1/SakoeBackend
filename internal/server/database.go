@@ -69,22 +69,60 @@ func EnsureSchema(ctx context.Context, pool *pgxpool.Pool) error {
 		CREATE INDEX IF NOT EXISTS idx_update_saldo_user ON update_saldo (user_id);
 		CREATE INDEX IF NOT EXISTS idx_update_saldo_created ON update_saldo (created_at DESC);
 
+		CREATE TABLE IF NOT EXISTS qr_codes (
+			qr_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+			token VARCHAR(64) NOT NULL UNIQUE,
+			owner_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			type VARCHAR(30) NOT NULL CHECK (type IN ('STATIC', 'DYNAMIC', 'SPLIT_BILL')),
+			amount BIGINT CHECK (amount IS NULL OR amount > 0),
+			split_id UUID,
+			status VARCHAR(20) NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE', 'USED', 'EXPIRED', 'REVOKED')),
+			expires_at TIMESTAMP,
+			created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+		);
+
+		CREATE INDEX IF NOT EXISTS idx_qr_codes_owner_created
+			ON qr_codes (owner_id, created_at DESC);
+		CREATE INDEX IF NOT EXISTS idx_qr_codes_token
+			ON qr_codes (token);
+
 		CREATE TABLE IF NOT EXISTS transactions (
 			id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
 			sender_id UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
 			receiver_id UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
 			amount BIGINT NOT NULL CHECK (amount > 0),
-			type VARCHAR(50) NOT NULL CHECK (type = 'DIRECT_PAYMENT'),
+			type VARCHAR(50) NOT NULL CHECK (type IN ('DIRECT_PAYMENT', 'QR_PAYMENT', 'SPLIT_BILL')),
 			note TEXT,
 			status VARCHAR(20) NOT NULL CHECK (status = 'SUCCESS'),
+			qr_id UUID REFERENCES qr_codes(qr_id) ON DELETE SET NULL,
+			split_id UUID,
+			idempotency_key VARCHAR(255),
 			created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
 			CHECK (sender_id <> receiver_id)
 		);
+
+		ALTER TABLE transactions
+			ADD COLUMN IF NOT EXISTS qr_id UUID REFERENCES qr_codes(qr_id) ON DELETE SET NULL;
+		ALTER TABLE transactions
+			ADD COLUMN IF NOT EXISTS split_id UUID;
+		ALTER TABLE transactions
+			ADD COLUMN IF NOT EXISTS idempotency_key VARCHAR(255);
+		ALTER TABLE transactions
+			DROP CONSTRAINT IF EXISTS transactions_type_check;
+		ALTER TABLE transactions
+			ADD CONSTRAINT transactions_type_check
+			CHECK (type IN ('DIRECT_PAYMENT', 'QR_PAYMENT', 'SPLIT_BILL'));
 
 		CREATE INDEX IF NOT EXISTS idx_transactions_sender_created
 			ON transactions (sender_id, created_at DESC);
 		CREATE INDEX IF NOT EXISTS idx_transactions_receiver_created
 			ON transactions (receiver_id, created_at DESC);
+		CREATE UNIQUE INDEX IF NOT EXISTS idx_transactions_idempotency_key
+			ON transactions (idempotency_key)
+			WHERE idempotency_key IS NOT NULL;
+		CREATE INDEX IF NOT EXISTS idx_transactions_qr_id
+			ON transactions (qr_id)
+			WHERE qr_id IS NOT NULL;
 	`)
 	return err
 }
