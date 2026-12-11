@@ -36,6 +36,15 @@ func NewPool(ctx context.Context, databaseURL string) (*pgxpool.Pool, error) {
 
 // EnsureSchema creates required extensions, tables, and indexes if missing.
 func EnsureSchema(ctx context.Context, pool *pgxpool.Pool) error {
+	var hasTxTypeEnum bool
+	if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'tx_type')`).Scan(&hasTxTypeEnum); err == nil && hasTxTypeEnum {
+		for _, val := range []string{"DIRECT_PAYMENT", "QR_PAYMENT", "SPLIT_BILL"} {
+			if _, err := pool.Exec(ctx, `ALTER TYPE tx_type ADD VALUE IF NOT EXISTS '`+val+`'`); err != nil {
+				return err
+			}
+		}
+	}
+
 	_, err := pool.Exec(ctx, `
 		CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
@@ -141,11 +150,23 @@ func EnsureSchema(ctx context.Context, pool *pgxpool.Pool) error {
 			ADD COLUMN IF NOT EXISTS split_id UUID;
 		ALTER TABLE transactions
 			ADD COLUMN IF NOT EXISTS idempotency_key VARCHAR(255);
-		ALTER TABLE transactions
-			DROP CONSTRAINT IF EXISTS transactions_type_check;
-		ALTER TABLE transactions
-			ADD CONSTRAINT transactions_type_check
-			CHECK (type IN ('DIRECT_PAYMENT', 'QR_PAYMENT', 'SPLIT_BILL'));
+
+		DO $$
+		BEGIN
+			IF EXISTS (
+				SELECT 1
+				FROM information_schema.columns
+				WHERE table_schema = current_schema()
+				  AND table_name = 'transactions'
+				  AND column_name = 'type'
+				  AND data_type IN ('character varying', 'text')
+			) THEN
+				ALTER TABLE transactions DROP CONSTRAINT IF EXISTS transactions_type_check;
+				ALTER TABLE transactions
+					ADD CONSTRAINT transactions_type_check
+					CHECK (type IN ('DIRECT_PAYMENT', 'QR_PAYMENT', 'SPLIT_BILL'));
+			END IF;
+		END $$;
 
 		CREATE INDEX IF NOT EXISTS idx_transactions_sender_created
 			ON transactions (sender_id, created_at DESC);
