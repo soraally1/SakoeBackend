@@ -69,6 +69,40 @@ func EnsureSchema(ctx context.Context, pool *pgxpool.Pool) error {
 		CREATE INDEX IF NOT EXISTS idx_update_saldo_user ON update_saldo (user_id);
 		CREATE INDEX IF NOT EXISTS idx_update_saldo_created ON update_saldo (created_at DESC);
 
+		CREATE TABLE IF NOT EXISTS split_bills (
+			split_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+			host_id UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+			receiver_id UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+			total_amount BIGINT NOT NULL CHECK (total_amount > 0),
+			status VARCHAR(20) NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'CONFIRMED', 'COMPLETED', 'CANCELLED')),
+			confirmed_at TIMESTAMP,
+			created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+		);
+
+		CREATE INDEX IF NOT EXISTS idx_split_bills_host_created
+			ON split_bills (host_id, created_at DESC);
+		CREATE INDEX IF NOT EXISTS idx_split_bills_receiver_created
+			ON split_bills (receiver_id, created_at DESC);
+
+		CREATE TABLE IF NOT EXISTS split_participants (
+			participant_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+			split_id UUID NOT NULL REFERENCES split_bills(split_id) ON DELETE CASCADE,
+			user_id UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+			invite_status VARCHAR(20) NOT NULL DEFAULT 'PENDING' CHECK (invite_status IN ('PENDING', 'ACCEPTED', 'DECLINED')),
+			amount BIGINT NOT NULL CHECK (amount > 0),
+			pay_status VARCHAR(20) NOT NULL DEFAULT 'UNPAID' CHECK (pay_status IN ('UNPAID', 'PAID', 'FAILED')),
+			transaction_id UUID,
+			created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			UNIQUE (split_id, user_id)
+		);
+
+		CREATE INDEX IF NOT EXISTS idx_split_participants_split
+			ON split_participants (split_id);
+		CREATE INDEX IF NOT EXISTS idx_split_participants_user_created
+			ON split_participants (user_id, created_at DESC);
+
 		CREATE TABLE IF NOT EXISTS qr_codes (
 			qr_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
 			token VARCHAR(64) NOT NULL UNIQUE,

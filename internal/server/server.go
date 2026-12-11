@@ -34,6 +34,9 @@ func NewHandler(pool *pgxpool.Pool, jwtSecret []byte) http.Handler {
 	qr := &QRHandler{
 		db: pool,
 	}
+	splitBills := &SplitBillHandler{
+		db: pool,
+	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", rootHandler)
@@ -46,6 +49,11 @@ func NewHandler(pool *pgxpool.Pool, jwtSecret []byte) http.Handler {
 	mux.HandleFunc("GET /api/qr", payments.requireAuth(qr.listMine))
 	mux.HandleFunc("GET /api/qr/{token}", payments.requireAuth(qr.resolve))
 	mux.HandleFunc("POST /api/qr/{token}/pay", payments.requireAuth(qr.pay))
+	mux.HandleFunc("POST /api/split-bills", payments.requireAuth(splitBills.create))
+	mux.HandleFunc("GET /api/split-bills", payments.requireAuth(splitBills.list))
+	mux.HandleFunc("GET /api/split-bills/{id}", payments.requireAuth(splitBills.getByID))
+	mux.HandleFunc("POST /api/split-bills/{id}/respond", payments.requireAuth(splitBills.respond))
+	mux.HandleFunc("POST /api/split-bills/{id}/pay", payments.requireAuth(splitBills.payShare))
 	mux.HandleFunc("GET /api/admin/stats", admin.requireAdmin(admin.stats))
 	mux.HandleFunc("GET /api/admin/users", admin.requireAdmin(admin.listUsers))
 	mux.HandleFunc("GET /api/admin/users/{id}", admin.requireAdmin(admin.getUser))
