@@ -290,3 +290,95 @@ func (h *AdminHandler) stats(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, stats)
 }
+
+func (h *AdminHandler) listTopUps(w http.ResponseWriter, r *http.Request) {
+	rows, err := h.db.Query(r.Context(), `
+		SELECT s.adjustment_id::text, s.user_id::text, COALESCE(u.sakoe_number, ''), u.username,
+		       s.amount, s.created_at
+		FROM update_saldo s
+		JOIN users u ON u.user_id = s.user_id
+		ORDER BY s.created_at DESC
+		LIMIT 200
+	`)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, errorResponse{"failed to load top-up history"})
+		return
+	}
+	defer rows.Close()
+
+	topups := make([]map[string]any, 0)
+	for rows.Next() {
+		var id, userID, sakoeNumber, username string
+		var amount int64
+		var createdAt any
+		if err := rows.Scan(&id, &userID, &sakoeNumber, &username, &amount, &createdAt); err != nil {
+			writeJSON(w, http.StatusInternalServerError, errorResponse{"failed to read top-up history"})
+			return
+		}
+		topups = append(topups, map[string]any{
+			"id":           id,
+			"user_id":      userID,
+			"sakoe_number": sakoeNumber,
+			"username":     username,
+			"amount":       amount,
+			"created_at":   createdAt,
+		})
+	}
+	if err := rows.Err(); err != nil {
+		writeJSON(w, http.StatusInternalServerError, errorResponse{"failed to read top-up history"})
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{"topups": topups})
+}
+
+func (h *AdminHandler) userTransactions(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var targetUserID string
+	if err := h.db.QueryRow(r.Context(), `
+		SELECT user_id::text FROM users WHERE user_id::text = $1 OR sakoe_number = $1
+	`, id).Scan(&targetUserID); err != nil {
+		writeJSON(w, http.StatusNotFound, errorResponse{"user not found"})
+		return
+	}
+
+	rows, err := h.db.Query(r.Context(), `
+		SELECT t.transaction_id::text, t.type, t.receiver_id::text, COALESCE(ru.sakoe_number, ''),
+		       t.amount, t.created_at
+		FROM transactions t
+		LEFT JOIN users ru ON ru.user_id = t.receiver_id
+		WHERE t.sender_id = $1 OR t.receiver_id = $1
+		ORDER BY t.created_at DESC
+		LIMIT 100
+	`, targetUserID)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, errorResponse{"failed to load user transactions"})
+		return
+	}
+	defer rows.Close()
+
+	txs := make([]map[string]any, 0)
+	for rows.Next() {
+		var txID, txType, receiverID, receiverSakoeNumber string
+		var amount int64
+		var createdAt any
+		if err := rows.Scan(&txID, &txType, &receiverID, &receiverSakoeNumber, &amount, &createdAt); err != nil {
+			writeJSON(w, http.StatusInternalServerError, errorResponse{"failed to read user transactions"})
+			return
+		}
+		txs = append(txs, map[string]any{
+			"id":                    txID,
+			"type":                  txType,
+			"receiver_id":           receiverID,
+			"receiver_sakoe_number": receiverSakoeNumber,
+			"amount":                amount,
+			"created_at":            createdAt,
+		})
+	}
+	if err := rows.Err(); err != nil {
+		writeJSON(w, http.StatusInternalServerError, errorResponse{"failed to read user transactions"})
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{"transactions": txs})
+}
