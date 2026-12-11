@@ -65,7 +65,7 @@ func (h *AdminHandler) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
 
 func (h *AdminHandler) listUsers(w http.ResponseWriter, r *http.Request) {
 	rows, err := h.db.Query(r.Context(), `
-		SELECT id::text, username, email, role, is_merchant, balance,
+		SELECT user_id::text, username, email, role, is_merchant, balance,
 		       created_at, updated_at, last_access_at
 		FROM users
 		ORDER BY created_at DESC
@@ -112,9 +112,9 @@ func (h *AdminHandler) getUser(w http.ResponseWriter, r *http.Request) {
 	var createdAt, updatedAt, lastAccessAt any
 
 	err := h.db.QueryRow(r.Context(), `
-		SELECT id::text, username, email, role, is_merchant, balance,
+		SELECT user_id::text, username, email, role, is_merchant, balance,
 		       created_at, updated_at, last_access_at
-		FROM users WHERE id = $1
+		FROM users WHERE user_id = $1
 	`, id).Scan(&userID, &username, &email, &role, &isMerchant, &balance,
 		&createdAt, &updatedAt, &lastAccessAt)
 	if err != nil {
@@ -149,7 +149,7 @@ func (h *AdminHandler) updateUser(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if _, err := h.db.Exec(r.Context(), `
-			UPDATE users SET role = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2
+			UPDATE users SET role = $1, updated_at = CURRENT_TIMESTAMP WHERE user_id = $2
 		`, role, id); err != nil {
 			writeJSON(w, http.StatusInternalServerError, errorResponse{"failed to update user role"})
 			return
@@ -157,7 +157,7 @@ func (h *AdminHandler) updateUser(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.IsMerchant != nil {
 		if _, err := h.db.Exec(r.Context(), `
-			UPDATE users SET is_merchant = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2
+			UPDATE users SET is_merchant = $1, updated_at = CURRENT_TIMESTAMP WHERE user_id = $2
 		`, *req.IsMerchant, id); err != nil {
 			writeJSON(w, http.StatusInternalServerError, errorResponse{"failed to update merchant status"})
 			return
@@ -169,7 +169,7 @@ func (h *AdminHandler) updateUser(w http.ResponseWriter, r *http.Request) {
 
 func (h *AdminHandler) deleteUser(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	result, err := h.db.Exec(r.Context(), `DELETE FROM users WHERE id = $1`, id)
+	result, err := h.db.Exec(r.Context(), `DELETE FROM users WHERE user_id = $1`, id)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, errorResponse{"failed to delete user"})
 		return
@@ -208,7 +208,7 @@ func (h *AdminHandler) topUp(w http.ResponseWriter, r *http.Request) {
 	if err := tx.QueryRow(r.Context(), `
 		SELECT username, email, role, is_merchant, balance
 		FROM users
-		WHERE id = $1
+		WHERE user_id = $1
 		FOR UPDATE
 	`, id).Scan(&username, &email, &role, &isMerchant, &balanceBefore); err != nil {
 		writeJSON(w, http.StatusNotFound, errorResponse{"user not found"})
@@ -224,7 +224,7 @@ func (h *AdminHandler) topUp(w http.ResponseWriter, r *http.Request) {
 	if _, err := tx.Exec(r.Context(), `
 		UPDATE users
 		SET balance = $1, updated_at = CURRENT_TIMESTAMP
-		WHERE id = $2
+		WHERE user_id = $2
 	`, balanceAfter, id); err != nil {
 		writeJSON(w, http.StatusInternalServerError, errorResponse{"failed to update balance"})
 		return

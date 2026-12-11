@@ -93,7 +93,7 @@ func (h *AuthHandler) register(w http.ResponseWriter, r *http.Request) {
 	err = h.db.QueryRow(r.Context(), `
 		INSERT INTO users (username, email, password_hash, role, is_merchant, balance)
 		VALUES ($1, $2, $3, $4, $5, 0)
-		RETURNING id::text, username, email, role, is_merchant, balance
+		RETURNING user_id::text, username, email, role, is_merchant, balance
 	`, req.Username, req.Email, string(passwordHash), req.Role, req.IsMerchant).Scan(
 		&user.ID, &user.Username, &user.Email, &user.Role, &user.IsMerchant, &user.Balance,
 	)
@@ -131,7 +131,7 @@ func (h *AuthHandler) login(w http.ResponseWriter, r *http.Request) {
 	var user AuthUser
 	var passwordHash string
 	err := h.db.QueryRow(r.Context(), `
-		SELECT id::text, username, email, password_hash, role, is_merchant, balance
+		SELECT user_id::text, username, email, password_hash, role, is_merchant, balance
 		FROM users
 		WHERE email = $1
 	`, req.Email).Scan(
@@ -160,7 +160,7 @@ func (h *AuthHandler) login(w http.ResponseWriter, r *http.Request) {
 	_, _ = h.db.Exec(r.Context(), `
 		UPDATE users
 		SET last_access_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
-		WHERE id = $1
+		WHERE user_id = $1
 	`, user.ID)
 
 	token, err := h.createToken(user)

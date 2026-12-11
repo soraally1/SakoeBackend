@@ -36,11 +36,21 @@ func NewPool(ctx context.Context, databaseURL string) (*pgxpool.Pool, error) {
 
 // EnsureSchema creates required extensions, tables, and indexes if missing.
 func EnsureSchema(ctx context.Context, pool *pgxpool.Pool) error {
-	var hasTxTypeEnum bool
-	if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'tx_type')`).Scan(&hasTxTypeEnum); err == nil && hasTxTypeEnum {
-		for _, val := range []string{"DIRECT_PAYMENT", "QR_PAYMENT", "SPLIT_BILL"} {
-			if _, err := pool.Exec(ctx, `ALTER TYPE tx_type ADD VALUE IF NOT EXISTS '`+val+`'`); err != nil {
-				return err
+	enumAdditions := map[string][]string{
+		"tx_type":      {"DIRECT_PAYMENT", "QR_PAYMENT", "SPLIT_BILL"},
+		"user_role":    {"MERCHANT"},
+		"qr_type":      {"STATIC", "DYNAMIC", "SPLIT_BILL"},
+		"qr_status":    {"USED", "EXPIRED", "REVOKED"},
+		"split_status": {"PENDING", "CONFIRMED", "COMPLETED"},
+		"pay_status":   {"FAILED"},
+	}
+	for enumName, values := range enumAdditions {
+		var exists bool
+		if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_type WHERE typname = $1)`, enumName).Scan(&exists); err == nil && exists {
+			for _, val := range values {
+				if _, err := pool.Exec(ctx, `ALTER TYPE `+enumName+` ADD VALUE IF NOT EXISTS '`+val+`'`); err != nil {
+					return err
+				}
 			}
 		}
 	}
@@ -49,7 +59,7 @@ func EnsureSchema(ctx context.Context, pool *pgxpool.Pool) error {
 		CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
 		CREATE TABLE IF NOT EXISTS users (
-			id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+			user_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
 			username VARCHAR(255) NOT NULL UNIQUE,
 			email VARCHAR(255) NOT NULL UNIQUE,
 			password_hash VARCHAR(255) NOT NULL,
@@ -65,8 +75,8 @@ func EnsureSchema(ctx context.Context, pool *pgxpool.Pool) error {
 
 		CREATE TABLE IF NOT EXISTS update_saldo (
 			adjustment_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-			user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-			admin_id UUID REFERENCES users(id) ON DELETE SET NULL,
+			user_id UUID NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+			admin_id UUID REFERENCES users(user_id) ON DELETE SET NULL,
 			payment_method VARCHAR,
 			proof_url VARCHAR,
 			amount BIGINT NOT NULL CHECK (amount > 0),
@@ -80,8 +90,8 @@ func EnsureSchema(ctx context.Context, pool *pgxpool.Pool) error {
 
 		CREATE TABLE IF NOT EXISTS split_bills (
 			split_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-			host_id UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
-			receiver_id UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+			host_id UUID NOT NULL REFERENCES users(user_id) ON DELETE RESTRICT,
+			receiver_id UUID NOT NULL REFERENCES users(user_id) ON DELETE RESTRICT,
 			total_amount BIGINT NOT NULL CHECK (total_amount > 0),
 			status VARCHAR(20) NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'CONFIRMED', 'COMPLETED', 'CANCELLED')),
 			confirmed_at TIMESTAMP,
@@ -97,7 +107,7 @@ func EnsureSchema(ctx context.Context, pool *pgxpool.Pool) error {
 		CREATE TABLE IF NOT EXISTS split_participants (
 			participant_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
 			split_id UUID NOT NULL REFERENCES split_bills(split_id) ON DELETE CASCADE,
-			user_id UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+			user_id UUID NOT NULL REFERENCES users(user_id) ON DELETE RESTRICT,
 			invite_status VARCHAR(20) NOT NULL DEFAULT 'PENDING' CHECK (invite_status IN ('PENDING', 'ACCEPTED', 'DECLINED')),
 			amount BIGINT NOT NULL CHECK (amount > 0),
 			pay_status VARCHAR(20) NOT NULL DEFAULT 'UNPAID' CHECK (pay_status IN ('UNPAID', 'PAID', 'FAILED')),
@@ -115,7 +125,7 @@ func EnsureSchema(ctx context.Context, pool *pgxpool.Pool) error {
 		CREATE TABLE IF NOT EXISTS qr_codes (
 			qr_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
 			token VARCHAR(64) NOT NULL UNIQUE,
-			owner_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			owner_id UUID NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
 			type VARCHAR(30) NOT NULL CHECK (type IN ('STATIC', 'DYNAMIC', 'SPLIT_BILL')),
 			amount BIGINT CHECK (amount IS NULL OR amount > 0),
 			split_id UUID,
@@ -130,13 +140,13 @@ func EnsureSchema(ctx context.Context, pool *pgxpool.Pool) error {
 			ON qr_codes (token);
 
 		CREATE TABLE IF NOT EXISTS transactions (
-			id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-			sender_id UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
-			receiver_id UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+			transaction_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+			sender_id UUID NOT NULL REFERENCES users(user_id) ON DELETE RESTRICT,
+			receiver_id UUID NOT NULL REFERENCES users(user_id) ON DELETE RESTRICT,
 			amount BIGINT NOT NULL CHECK (amount > 0),
 			type VARCHAR(50) NOT NULL CHECK (type IN ('DIRECT_PAYMENT', 'QR_PAYMENT', 'SPLIT_BILL')),
 			note TEXT,
-			status VARCHAR(20) NOT NULL CHECK (status = 'SUCCESS'),
+			status VARCHAR(20) NOT NULL DEFAULT 'SUCCESS',
 			qr_id UUID REFERENCES qr_codes(qr_id) ON DELETE SET NULL,
 			split_id UUID,
 			idempotency_key VARCHAR(255),
@@ -144,6 +154,10 @@ func EnsureSchema(ctx context.Context, pool *pgxpool.Pool) error {
 			CHECK (sender_id <> receiver_id)
 		);
 
+		ALTER TABLE transactions
+			ADD COLUMN IF NOT EXISTS note TEXT;
+		ALTER TABLE transactions
+			ADD COLUMN IF NOT EXISTS status VARCHAR(20) NOT NULL DEFAULT 'SUCCESS';
 		ALTER TABLE transactions
 			ADD COLUMN IF NOT EXISTS qr_id UUID REFERENCES qr_codes(qr_id) ON DELETE SET NULL;
 		ALTER TABLE transactions

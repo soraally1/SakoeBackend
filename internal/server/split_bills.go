@@ -80,7 +80,7 @@ func lookupUserInTx(ctx context.Context, tx pgx.Tx, userID, username, email stri
 		return "", "", http.StatusBadRequest, "provide exactly one of id, username, or email"
 	}
 
-	col := "id::text"
+	col := "user_id::text"
 	val := userID
 	if username != "" {
 		col = "username"
@@ -91,7 +91,7 @@ func lookupUserInTx(ctx context.Context, tx pgx.Tx, userID, username, email stri
 	}
 
 	var id, uname string
-	if err := tx.QueryRow(ctx, `SELECT id::text, username FROM users WHERE `+col+` = $1`, val).Scan(&id, &uname); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT user_id::text, username FROM users WHERE `+col+` = $1`, val).Scan(&id, &uname); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return "", "", http.StatusNotFound, "user not found"
 		}
@@ -200,10 +200,10 @@ func (h *SplitBillHandler) create(w http.ResponseWriter, r *http.Request) {
 
 		balances := make(map[string]int64, len(lockIDs))
 		rows, err := tx.Query(ctx, `
-			SELECT id::text, balance
+			SELECT user_id::text, balance
 			FROM users
-			WHERE id::text = ANY($1)
-			ORDER BY id
+			WHERE user_id::text = ANY($1)
+			ORDER BY user_id
 			FOR UPDATE
 		`, lockIDs)
 		if err != nil {
@@ -253,7 +253,7 @@ func (h *SplitBillHandler) create(w http.ResponseWriter, r *http.Request) {
 			if _, err := tx.Exec(ctx, `
 				UPDATE users
 				SET balance = balance - $1, updated_at = CURRENT_TIMESTAMP
-				WHERE id::text = $2
+				WHERE user_id::text = $2
 			`, rp.amount, rp.userID); err != nil {
 				writeJSON(w, http.StatusInternalServerError, errorResponse{"failed to deduct participant balance"})
 				return
@@ -263,7 +263,7 @@ func (h *SplitBillHandler) create(w http.ResponseWriter, r *http.Request) {
 			if err := tx.QueryRow(ctx, `
 				INSERT INTO transactions (sender_id, receiver_id, amount, type, note, status, split_id)
 				VALUES ($1, $2, $3, 'SPLIT_BILL', NULLIF($4, ''), 'SUCCESS', $5)
-				RETURNING id::text
+				RETURNING transaction_id::text
 			`, rp.userID, receiverID, rp.amount, req.Note, sb.SplitID).Scan(&txID); err != nil {
 				writeJSON(w, http.StatusInternalServerError, errorResponse{"failed to record split bill transaction"})
 				return
@@ -288,13 +288,13 @@ func (h *SplitBillHandler) create(w http.ResponseWriter, r *http.Request) {
 		if _, err := tx.Exec(ctx, `
 			UPDATE users
 			SET balance = balance + $1, updated_at = CURRENT_TIMESTAMP
-			WHERE id::text = $2
+			WHERE user_id::text = $2
 		`, totalAmount, receiverID); err != nil {
 			writeJSON(w, http.StatusInternalServerError, errorResponse{"failed to credit receiver"})
 			return
 		}
 
-		_ = tx.QueryRow(ctx, `SELECT balance FROM users WHERE id::text = $1`, hostID).Scan(&hostBalance)
+		_ = tx.QueryRow(ctx, `SELECT balance FROM users WHERE user_id::text = $1`, hostID).Scan(&hostBalance)
 	} else {
 		for _, rp := range resolved {
 			inviteStatus := "PENDING"
@@ -316,7 +316,7 @@ func (h *SplitBillHandler) create(w http.ResponseWriter, r *http.Request) {
 			sp.Username = rp.username
 			sb.Participants = append(sb.Participants, sp)
 		}
-		_ = tx.QueryRow(ctx, `SELECT balance FROM users WHERE id::text = $1`, hostID).Scan(&hostBalance)
+		_ = tx.QueryRow(ctx, `SELECT balance FROM users WHERE user_id::text = $1`, hostID).Scan(&hostBalance)
 	}
 
 	if err := tx.Commit(ctx); err != nil {
@@ -395,7 +395,7 @@ func (h *SplitBillHandler) getByID(w http.ResponseWriter, r *http.Request) {
 		       sp.invite_status, sp.amount, sp.pay_status, COALESCE(sp.transaction_id::text, ''),
 		       sp.created_at, sp.updated_at
 		FROM split_participants sp
-		JOIN users u ON u.id = sp.user_id
+		JOIN users u ON u.user_id = sp.user_id
 		WHERE sp.split_id::text = $1
 		ORDER BY sp.created_at ASC
 	`, splitID)
@@ -528,10 +528,10 @@ func (h *SplitBillHandler) payShare(w http.ResponseWriter, r *http.Request) {
 
 	balances := make(map[string]int64, 2)
 	rows, err := tx.Query(ctx, `
-		SELECT id::text, balance
+		SELECT user_id::text, balance
 		FROM users
-		WHERE id::text = $1 OR id::text = $2
-		ORDER BY id
+		WHERE user_id::text = $1 OR user_id::text = $2
+		ORDER BY user_id
 		FOR UPDATE
 	`, senderID, receiverID)
 	if err != nil {
@@ -576,13 +576,13 @@ func (h *SplitBillHandler) payShare(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if _, err := tx.Exec(ctx, `
-		UPDATE users SET balance = balance - $1, updated_at = CURRENT_TIMESTAMP WHERE id::text = $2
+		UPDATE users SET balance = balance - $1, updated_at = CURRENT_TIMESTAMP WHERE user_id::text = $2
 	`, shareAmount, senderID); err != nil {
 		writeJSON(w, http.StatusInternalServerError, errorResponse{"failed to deduct balance"})
 		return
 	}
 	if _, err := tx.Exec(ctx, `
-		UPDATE users SET balance = balance + $1, updated_at = CURRENT_TIMESTAMP WHERE id::text = $2
+		UPDATE users SET balance = balance + $1, updated_at = CURRENT_TIMESTAMP WHERE user_id::text = $2
 	`, shareAmount, receiverID); err != nil {
 		writeJSON(w, http.StatusInternalServerError, errorResponse{"failed to credit receiver"})
 		return
@@ -592,7 +592,7 @@ func (h *SplitBillHandler) payShare(w http.ResponseWriter, r *http.Request) {
 	if err := tx.QueryRow(ctx, `
 		INSERT INTO transactions (sender_id, receiver_id, amount, type, note, status, split_id, idempotency_key)
 		VALUES ($1, $2, $3, 'SPLIT_BILL', NULLIF($4, ''), 'SUCCESS', $5, NULLIF($6, ''))
-		RETURNING id::text, sender_id::text, receiver_id::text, amount, type,
+		RETURNING transaction_id::text, sender_id::text, receiver_id::text, amount, type,
 		          COALESCE(note, ''), status, COALESCE(split_id::text, ''), created_at
 	`, senderID, receiverID, shareAmount, req.Note, splitID, req.IdempotencyKey).Scan(
 		&payment.ID, &payment.SenderID, &payment.ReceiverID, &payment.Amount,

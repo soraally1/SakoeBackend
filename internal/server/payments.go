@@ -112,7 +112,7 @@ func (h *PaymentHandler) create(w http.ResponseWriter, r *http.Request) {
 	defer tx.Rollback(ctx)
 
 	receiverSelector := req.ReceiverID
-	receiverColumn := "id::text"
+	receiverColumn := "user_id::text"
 	if req.ReceiverUsername != "" {
 		receiverSelector = req.ReceiverUsername
 		receiverColumn = "username"
@@ -123,7 +123,7 @@ func (h *PaymentHandler) create(w http.ResponseWriter, r *http.Request) {
 
 	var receiverID string
 	if err := tx.QueryRow(ctx, `
-		SELECT id::text
+		SELECT user_id::text
 		FROM users
 		WHERE `+receiverColumn+` = $1
 	`, receiverSelector).Scan(&receiverID); err != nil {
@@ -141,10 +141,10 @@ func (h *PaymentHandler) create(w http.ResponseWriter, r *http.Request) {
 
 	balances := make(map[string]int64, 2)
 	rows, err := tx.Query(ctx, `
-		SELECT id::text, balance
+		SELECT user_id::text, balance
 		FROM users
-		WHERE id::text = $1 OR id::text = $2
-		ORDER BY id
+		WHERE user_id::text = $1 OR user_id::text = $2
+		ORDER BY user_id
 		FOR UPDATE
 	`, senderID, receiverID)
 	if err != nil {
@@ -190,7 +190,7 @@ func (h *PaymentHandler) create(w http.ResponseWriter, r *http.Request) {
 	if _, err := tx.Exec(ctx, `
 		UPDATE users
 		SET balance = balance - $1, updated_at = CURRENT_TIMESTAMP
-		WHERE id::text = $2
+		WHERE user_id::text = $2
 	`, req.Amount, senderID); err != nil {
 		writeJSON(w, http.StatusInternalServerError, errorResponse{"failed to deduct payment"})
 		return
@@ -198,7 +198,7 @@ func (h *PaymentHandler) create(w http.ResponseWriter, r *http.Request) {
 	if _, err := tx.Exec(ctx, `
 		UPDATE users
 		SET balance = balance + $1, updated_at = CURRENT_TIMESTAMP
-		WHERE id::text = $2
+		WHERE user_id::text = $2
 	`, req.Amount, receiverID); err != nil {
 		writeJSON(w, http.StatusInternalServerError, errorResponse{"failed to credit receiver"})
 		return
@@ -208,7 +208,7 @@ func (h *PaymentHandler) create(w http.ResponseWriter, r *http.Request) {
 	if err := tx.QueryRow(ctx, `
 		INSERT INTO transactions (sender_id, receiver_id, amount, type, note, status)
 		VALUES ($1, $2, $3, 'DIRECT_PAYMENT', NULLIF($4, ''), 'SUCCESS')
-		RETURNING id::text, sender_id::text, receiver_id::text, amount, type,
+		RETURNING transaction_id::text, sender_id::text, receiver_id::text, amount, type,
 		          COALESCE(note, ''), status, created_at
 	`, senderID, receiverID, req.Amount, req.Note).Scan(
 		&payment.ID, &payment.SenderID, &payment.ReceiverID, &payment.Amount,
@@ -231,12 +231,12 @@ func (h *PaymentHandler) create(w http.ResponseWriter, r *http.Request) {
 func (h *PaymentHandler) history(w http.ResponseWriter, r *http.Request) {
 	userID, _ := r.Context().Value(paymentUserIDKey{}).(string)
 	rows, err := h.db.Query(r.Context(), `
-		SELECT id::text, sender_id::text, receiver_id::text, amount, type,
+		SELECT transaction_id::text, sender_id::text, receiver_id::text, amount, type,
 		       COALESCE(note, ''), status, COALESCE(qr_id::text, ''), COALESCE(split_id::text, ''), created_at,
 		       CASE WHEN sender_id::text = $1 THEN 'SENT' ELSE 'RECEIVED' END
 		FROM transactions
 		WHERE sender_id::text = $1 OR receiver_id::text = $1
-		ORDER BY created_at DESC, id DESC
+		ORDER BY created_at DESC, transaction_id DESC
 	`, userID)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, errorResponse{"failed to load payment history"})

@@ -108,7 +108,7 @@ func (h *QRHandler) create(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
 	var ownerUsername string
-	if err := h.db.QueryRow(ctx, `SELECT username FROM users WHERE id::text = $1`, ownerID).Scan(&ownerUsername); err != nil {
+	if err := h.db.QueryRow(ctx, `SELECT username FROM users WHERE user_id::text = $1`, ownerID).Scan(&ownerUsername); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			writeJSON(w, http.StatusUnauthorized, errorResponse{"account no longer exists"})
 			return
@@ -147,7 +147,7 @@ func (h *QRHandler) listMine(w http.ResponseWriter, r *http.Request) {
 		       END,
 		       q.expires_at, q.created_at
 		FROM qr_codes q
-		JOIN users u ON u.id = q.owner_id
+		JOIN users u ON u.user_id = q.owner_id
 		WHERE q.owner_id::text = $1
 		ORDER BY q.created_at DESC
 		LIMIT 50
@@ -189,7 +189,7 @@ func (h *QRHandler) resolve(w http.ResponseWriter, r *http.Request) {
 	err := h.db.QueryRow(r.Context(), `
 		SELECT q.qr_id::text, q.token, q.owner_id::text, u.username, q.type, q.amount, q.status, q.expires_at, q.created_at
 		FROM qr_codes q
-		JOIN users u ON u.id = q.owner_id
+		JOIN users u ON u.user_id = q.owner_id
 		WHERE q.token = $1
 	`, token).Scan(
 		&qr.QRID, &qr.Token, &qr.OwnerID, &qr.OwnerUsername,
@@ -242,7 +242,7 @@ func (h *QRHandler) pay(w http.ResponseWriter, r *http.Request) {
 	if req.IdempotencyKey != "" {
 		var existing Payment
 		err := tx.QueryRow(ctx, `
-			SELECT id::text, sender_id::text, receiver_id::text, amount, type,
+			SELECT transaction_id::text, sender_id::text, receiver_id::text, amount, type,
 			       COALESCE(note, ''), status, COALESCE(qr_id::text, ''), created_at
 			FROM transactions
 			WHERE idempotency_key = $1 AND sender_id::text = $2
@@ -252,7 +252,7 @@ func (h *QRHandler) pay(w http.ResponseWriter, r *http.Request) {
 		)
 		if err == nil {
 			var senderBalance int64
-			_ = tx.QueryRow(ctx, `SELECT balance FROM users WHERE id::text = $1`, senderID).Scan(&senderBalance)
+			_ = tx.QueryRow(ctx, `SELECT balance FROM users WHERE user_id::text = $1`, senderID).Scan(&senderBalance)
 			writeJSON(w, http.StatusOK, map[string]any{
 				"payment":        existing,
 				"sender_balance": senderBalance,
@@ -312,10 +312,10 @@ func (h *QRHandler) pay(w http.ResponseWriter, r *http.Request) {
 
 	balances := make(map[string]int64, 2)
 	rows, err := tx.Query(ctx, `
-		SELECT id::text, balance
+		SELECT user_id::text, balance
 		FROM users
-		WHERE id::text = $1 OR id::text = $2
-		ORDER BY id
+		WHERE user_id::text = $1 OR user_id::text = $2
+		ORDER BY user_id
 		FOR UPDATE
 	`, senderID, qr.OwnerID)
 	if err != nil {
@@ -362,7 +362,7 @@ func (h *QRHandler) pay(w http.ResponseWriter, r *http.Request) {
 	if _, err := tx.Exec(ctx, `
 		UPDATE users
 		SET balance = balance - $1, updated_at = CURRENT_TIMESTAMP
-		WHERE id::text = $2
+		WHERE user_id::text = $2
 	`, payAmount, senderID); err != nil {
 		writeJSON(w, http.StatusInternalServerError, errorResponse{"failed to deduct payment"})
 		return
@@ -370,7 +370,7 @@ func (h *QRHandler) pay(w http.ResponseWriter, r *http.Request) {
 	if _, err := tx.Exec(ctx, `
 		UPDATE users
 		SET balance = balance + $1, updated_at = CURRENT_TIMESTAMP
-		WHERE id::text = $2
+		WHERE user_id::text = $2
 	`, payAmount, qr.OwnerID); err != nil {
 		writeJSON(w, http.StatusInternalServerError, errorResponse{"failed to credit receiver"})
 		return
@@ -387,7 +387,7 @@ func (h *QRHandler) pay(w http.ResponseWriter, r *http.Request) {
 	if err := tx.QueryRow(ctx, `
 		INSERT INTO transactions (sender_id, receiver_id, amount, type, note, status, qr_id, idempotency_key)
 		VALUES ($1, $2, $3, 'QR_PAYMENT', NULLIF($4, ''), 'SUCCESS', $5, NULLIF($6, ''))
-		RETURNING id::text, sender_id::text, receiver_id::text, amount, type,
+		RETURNING transaction_id::text, sender_id::text, receiver_id::text, amount, type,
 		          COALESCE(note, ''), status, COALESCE(qr_id::text, ''), created_at
 	`, senderID, qr.OwnerID, payAmount, req.Note, qr.QRID, req.IdempotencyKey).Scan(
 		&payment.ID, &payment.SenderID, &payment.ReceiverID, &payment.Amount,
