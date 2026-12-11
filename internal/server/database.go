@@ -68,6 +68,23 @@ func EnsureSchema(ctx context.Context, pool *pgxpool.Pool) error {
 
 		CREATE INDEX IF NOT EXISTS idx_update_saldo_user ON update_saldo (user_id);
 		CREATE INDEX IF NOT EXISTS idx_update_saldo_created ON update_saldo (created_at DESC);
+
+		CREATE TABLE IF NOT EXISTS transactions (
+			id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+			sender_id UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+			receiver_id UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+			amount BIGINT NOT NULL CHECK (amount > 0),
+			type VARCHAR(50) NOT NULL CHECK (type = 'DIRECT_PAYMENT'),
+			note TEXT,
+			status VARCHAR(20) NOT NULL CHECK (status = 'SUCCESS'),
+			created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			CHECK (sender_id <> receiver_id)
+		);
+
+		CREATE INDEX IF NOT EXISTS idx_transactions_sender_created
+			ON transactions (sender_id, created_at DESC);
+		CREATE INDEX IF NOT EXISTS idx_transactions_receiver_created
+			ON transactions (receiver_id, created_at DESC);
 	`)
 	return err
 }
