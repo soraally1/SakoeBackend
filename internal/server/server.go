@@ -51,6 +51,7 @@ func NewHandler(pool *pgxpool.Pool, jwtSecret []byte) http.Handler {
 	mux.HandleFunc("POST /api/qr/{token}/pay", payments.requireAuth(qr.pay))
 	mux.HandleFunc("POST /api/split-bills", payments.requireAuth(splitBills.create))
 	mux.HandleFunc("GET /api/split-bills", payments.requireAuth(splitBills.list))
+	mux.HandleFunc("GET /api/split-bills/invites", payments.requireAuth(splitBills.listInvites))
 	mux.HandleFunc("GET /api/split-bills/{id}", payments.requireAuth(splitBills.getByID))
 	mux.HandleFunc("POST /api/split-bills/{id}/respond", payments.requireAuth(splitBills.respond))
 	mux.HandleFunc("POST /api/split-bills/{id}/pay", payments.requireAuth(splitBills.payShare))

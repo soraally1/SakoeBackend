@@ -367,6 +367,64 @@ func (h *SplitBillHandler) list(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"split_bills": bills})
 }
 
+func (h *SplitBillHandler) listInvites(w http.ResponseWriter, r *http.Request) {
+	userID, _ := r.Context().Value(paymentUserIDKey{}).(string)
+	rows, err := h.db.Query(r.Context(), `
+		SELECT sp.participant_id::text, sb.split_id::text, sb.host_id::text, hu.username,
+		       sb.receiver_id::text, ru.username, sp.amount, sb.total_amount,
+		       sp.invite_status, sp.pay_status, sb.created_at
+		FROM split_participants sp
+		JOIN split_bills sb ON sb.split_id = sp.split_id
+		JOIN users hu ON hu.user_id = sb.host_id
+		JOIN users ru ON ru.user_id = sb.receiver_id
+		WHERE sp.user_id::text = $1
+		  AND sp.pay_status = 'UNPAID'
+		  AND sp.invite_status IN ('PENDING', 'ACCEPTED')
+		  AND sb.status NOT IN ('CANCELLED', 'COMPLETED')
+		ORDER BY sb.created_at DESC
+		LIMIT 20
+	`, userID)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, errorResponse{"failed to load split bill invites"})
+		return
+	}
+	defer rows.Close()
+
+	invites := make([]map[string]any, 0)
+	for rows.Next() {
+		var participantID, splitID, hostID, hostUsername, receiverID, receiverUsername, inviteStatus, payStatus string
+		var amount, totalAmount int64
+		var createdAt time.Time
+		if err := rows.Scan(
+			&participantID, &splitID, &hostID, &hostUsername,
+			&receiverID, &receiverUsername, &amount, &totalAmount,
+			&inviteStatus, &payStatus, &createdAt,
+		); err != nil {
+			writeJSON(w, http.StatusInternalServerError, errorResponse{"failed to read split bill invites"})
+			return
+		}
+		invites = append(invites, map[string]any{
+			"participant_id":    participantID,
+			"split_id":          splitID,
+			"host_id":           hostID,
+			"host_username":     hostUsername,
+			"receiver_id":       receiverID,
+			"receiver_username": receiverUsername,
+			"amount":            amount,
+			"total_amount":      totalAmount,
+			"invite_status":     inviteStatus,
+			"pay_status":        payStatus,
+			"created_at":        createdAt,
+		})
+	}
+	if err := rows.Err(); err != nil {
+		writeJSON(w, http.StatusInternalServerError, errorResponse{"failed to read split bill invites"})
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{"invites": invites})
+}
+
 func (h *SplitBillHandler) getByID(w http.ResponseWriter, r *http.Request) {
 	splitID := strings.TrimSpace(r.PathValue("id"))
 	userID, _ := r.Context().Value(paymentUserIDKey{}).(string)
