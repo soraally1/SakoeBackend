@@ -263,3 +263,35 @@ func (h *PaymentHandler) history(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"payments": payments})
 }
+
+func (h *PaymentHandler) lookupUser(w http.ResponseWriter, r *http.Request) {
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	if q == "" {
+		writeJSON(w, http.StatusBadRequest, errorResponse{"query parameter q is required"})
+		return
+	}
+
+	var userID, sakoeNumber, username string
+	var isMerchant bool
+	err := h.db.QueryRow(r.Context(), `
+		SELECT user_id::text, COALESCE(sakoe_number, ''), username, is_merchant
+		FROM users
+		WHERE sakoe_number = $1 OR user_id::text = $1 OR LOWER(username) = LOWER($1)
+		LIMIT 1
+	`, q).Scan(&userID, &sakoeNumber, &username, &isMerchant)
+	if errors.Is(err, pgx.ErrNoRows) {
+		writeJSON(w, http.StatusNotFound, errorResponse{"user not found"})
+		return
+	}
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, errorResponse{"failed to look up user"})
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"id":           userID,
+		"sakoe_number": sakoeNumber,
+		"username":     username,
+		"is_merchant":  isMerchant,
+	})
+}
