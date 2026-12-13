@@ -198,6 +198,19 @@ func EnsureSchema(ctx context.Context, pool *pgxpool.Pool) error {
 		ALTER TABLE qr_codes ALTER COLUMN created_at SET DEFAULT CURRENT_TIMESTAMP;
 		ALTER TABLE transactions ALTER COLUMN created_at SET DEFAULT CURRENT_TIMESTAMP;
 
+		CREATE TABLE IF NOT EXISTS password_reset_otps (
+			id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+			user_id UUID NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+			email VARCHAR(255) NOT NULL,
+			otp_code VARCHAR(10) NOT NULL,
+			expires_at TIMESTAMP NOT NULL,
+			used BOOLEAN NOT NULL DEFAULT FALSE,
+			created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+		);
+
+		CREATE INDEX IF NOT EXISTS idx_password_reset_otps_email
+			ON password_reset_otps (email, created_at DESC);
+
 		CREATE INDEX IF NOT EXISTS idx_transactions_sender_created
 			ON transactions (sender_id, created_at DESC);
 		CREATE INDEX IF NOT EXISTS idx_transactions_receiver_created

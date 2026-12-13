@@ -1,9 +1,12 @@
 package server
 
 import (
+	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"math/big"
 	"net/http"
 	"strings"
 	"time"
@@ -217,6 +220,162 @@ func (h *AuthHandler) changePassword(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]string{"status": "password_updated"})
+}
+
+func generateSixDigitOTP() (string, error) {
+	n, err := rand.Int(rand.Reader, big.NewInt(1000000))
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%06d", n.Int64()), nil
+}
+
+type ResetPasswordRequestInput struct {
+	Email string `json:"email"`
+}
+
+type ResetPasswordVerifyInput struct {
+	Email string `json:"email"`
+	OTP   string `json:"otp"`
+}
+
+type ResetPasswordConfirmInput struct {
+	Email       string `json:"email"`
+	OTP         string `json:"otp"`
+	NewPassword string `json:"new_password"`
+}
+
+func (h *AuthHandler) requestPasswordReset(w http.ResponseWriter, r *http.Request) {
+	var req ResetPasswordRequestInput
+	if err := decodeJSON(w, r, &req); err != nil {
+		return
+	}
+	email := strings.ToLower(strings.TrimSpace(req.Email))
+	if email == "" {
+		writeJSON(w, http.StatusBadRequest, errorResponse{"email is required"})
+		return
+	}
+
+	var userID string
+	if err := h.db.QueryRow(r.Context(), `SELECT user_id::text FROM users WHERE email = $1`, email).Scan(&userID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			writeJSON(w, http.StatusNotFound, errorResponse{"email tidak terdaftar pada akun manapun"})
+			return
+		}
+		writeJSON(w, http.StatusInternalServerError, errorResponse{"failed to look up email"})
+		return
+	}
+
+	otp, err := generateSixDigitOTP()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, errorResponse{"failed to generate OTP"})
+		return
+	}
+
+	expiresAt := time.Now().UTC().Add(5 * time.Minute)
+	if _, err := h.db.Exec(r.Context(), `
+		INSERT INTO password_reset_otps (user_id, email, otp_code, expires_at, used)
+		VALUES ($1, $2, $3, $4, FALSE)
+	`, userID, email, otp, expiresAt); err != nil {
+		writeJSON(w, http.StatusInternalServerError, errorResponse{"failed to save OTP"})
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":             "otp_sent",
+		"expires_in_seconds": 300,
+		"otp_preview":        otp,
+	})
+}
+
+func (h *AuthHandler) verifyPasswordResetOTP(w http.ResponseWriter, r *http.Request) {
+	var req ResetPasswordVerifyInput
+	if err := decodeJSON(w, r, &req); err != nil {
+		return
+	}
+	email := strings.ToLower(strings.TrimSpace(req.Email))
+	otp := strings.TrimSpace(req.OTP)
+	if email == "" || otp == "" {
+		writeJSON(w, http.StatusBadRequest, errorResponse{"email and otp are required"})
+		return
+	}
+
+	var otpID string
+	err := h.db.QueryRow(r.Context(), `
+		SELECT id::text
+		FROM password_reset_otps
+		WHERE email = $1 AND otp_code = $2 AND used = FALSE AND expires_at > CURRENT_TIMESTAMP
+		ORDER BY created_at DESC
+		LIMIT 1
+	`, email, otp).Scan(&otpID)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, errorResponse{"Kode OTP Tidak Sesuai"})
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]string{"status": "otp_valid"})
+}
+
+func (h *AuthHandler) confirmPasswordReset(w http.ResponseWriter, r *http.Request) {
+	var req ResetPasswordConfirmInput
+	if err := decodeJSON(w, r, &req); err != nil {
+		return
+	}
+	email := strings.ToLower(strings.TrimSpace(req.Email))
+	otp := strings.TrimSpace(req.OTP)
+	if email == "" || otp == "" || req.NewPassword == "" {
+		writeJSON(w, http.StatusBadRequest, errorResponse{"email, otp, and new_password are required"})
+		return
+	}
+	if len(req.NewPassword) < 8 {
+		writeJSON(w, http.StatusBadRequest, errorResponse{"password must be at least 8 characters"})
+		return
+	}
+
+	tx, err := h.db.BeginTx(r.Context(), pgx.TxOptions{})
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, errorResponse{"failed to start password reset"})
+		return
+	}
+	defer tx.Rollback(r.Context())
+
+	var otpID, userID string
+	if err := tx.QueryRow(r.Context(), `
+		SELECT id::text, user_id::text
+		FROM password_reset_otps
+		WHERE email = $1 AND otp_code = $2 AND used = FALSE AND expires_at > CURRENT_TIMESTAMP
+		ORDER BY created_at DESC
+		LIMIT 1
+		FOR UPDATE
+	`, email, otp).Scan(&otpID, &userID); err != nil {
+		writeJSON(w, http.StatusBadRequest, errorResponse{"Kode OTP Tidak Sesuai"})
+		return
+	}
+
+	newHash, err := bcrypt.GenerateFromPassword([]byte(req.NewPassword), bcrypt.DefaultCost)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, errorResponse{"failed to secure password"})
+		return
+	}
+
+	if _, err := tx.Exec(r.Context(), `
+		UPDATE users SET password_hash = $1, updated_at = CURRENT_TIMESTAMP WHERE user_id = $2
+	`, string(newHash), userID); err != nil {
+		writeJSON(w, http.StatusInternalServerError, errorResponse{"failed to update password"})
+		return
+	}
+
+	if _, err := tx.Exec(r.Context(), `UPDATE password_reset_otps SET used = TRUE WHERE id = $1`, otpID); err != nil {
+		writeJSON(w, http.StatusInternalServerError, errorResponse{"failed to finalize OTP"})
+		return
+	}
+
+	if err := tx.Commit(r.Context()); err != nil {
+		writeJSON(w, http.StatusInternalServerError, errorResponse{"failed to commit password reset"})
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]string{"status": "password_reset"})
 }
 
 func (h *AuthHandler) createToken(user AuthUser) (string, error) {
