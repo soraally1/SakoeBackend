@@ -33,6 +33,7 @@ type CreateSplitBillRequest struct {
 
 type RespondSplitRequest struct {
 	InviteStatus string `json:"invite_status"`
+	Amount       *int64 `json:"amount,omitempty"`
 }
 
 type PaySplitShareRequest struct {
@@ -503,6 +504,41 @@ func (h *SplitBillHandler) respond(w http.ResponseWriter, r *http.Request) {
 	status := strings.ToUpper(strings.TrimSpace(req.InviteStatus))
 	if status != "ACCEPTED" && status != "DECLINED" {
 		writeJSON(w, http.StatusBadRequest, errorResponse{"invite_status must be ACCEPTED or DECLINED"})
+		return
+	}
+
+	if req.Amount != nil {
+		if *req.Amount <= 0 {
+			writeJSON(w, http.StatusBadRequest, errorResponse{"amount must be greater than zero"})
+			return
+		}
+		var totalAmount int64
+		if err := h.db.QueryRow(r.Context(), `SELECT total_amount FROM split_bills WHERE split_id::text = $1`, splitID).Scan(&totalAmount); err != nil {
+			writeJSON(w, http.StatusNotFound, errorResponse{"split bill not found"})
+			return
+		}
+		if *req.Amount > totalAmount {
+			writeJSON(w, http.StatusBadRequest, errorResponse{"amount cannot exceed total_amount"})
+			return
+		}
+		result, err := h.db.Exec(r.Context(), `
+			UPDATE split_participants
+			SET invite_status = $1, amount = $2, updated_at = CURRENT_TIMESTAMP
+			WHERE split_id::text = $3 AND user_id::text = $4 AND pay_status = 'UNPAID'
+		`, status, *req.Amount, splitID, userID)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, errorResponse{"failed to update invite status"})
+			return
+		}
+		if result.RowsAffected() == 0 {
+			writeJSON(w, http.StatusNotFound, errorResponse{"pending split participant not found"})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"split_id":      splitID,
+			"invite_status": status,
+			"amount":        *req.Amount,
+		})
 		return
 	}
 
