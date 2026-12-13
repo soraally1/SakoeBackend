@@ -197,6 +197,7 @@ func EnsureSchema(ctx context.Context, pool *pgxpool.Pool) error {
 		ALTER TABLE split_participants ALTER COLUMN updated_at SET DEFAULT CURRENT_TIMESTAMP;
 		ALTER TABLE qr_codes ALTER COLUMN created_at SET DEFAULT CURRENT_TIMESTAMP;
 		ALTER TABLE transactions ALTER COLUMN created_at SET DEFAULT CURRENT_TIMESTAMP;
+		ALTER TABLE transactions ALTER COLUMN idempotency_key SET DEFAULT gen_random_uuid()::text;
 
 		CREATE TABLE IF NOT EXISTS password_reset_otps (
 			id UUID PRIMARY KEY DEFAULT gen_random_uuid(),

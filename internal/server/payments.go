@@ -206,8 +206,8 @@ func (h *PaymentHandler) create(w http.ResponseWriter, r *http.Request) {
 
 	var payment Payment
 	if err := tx.QueryRow(ctx, `
-		INSERT INTO transactions (sender_id, receiver_id, amount, type, note, status)
-		VALUES ($1, $2, $3, 'DIRECT_PAYMENT', NULLIF($4, ''), 'SUCCESS')
+		INSERT INTO transactions (sender_id, receiver_id, amount, type, note, status, idempotency_key)
+		VALUES ($1, $2, $3, 'DIRECT_PAYMENT', NULLIF($4, ''), 'SUCCESS', gen_random_uuid()::text)
 		RETURNING transaction_id::text, sender_id::text, receiver_id::text, amount, type,
 		          COALESCE(note, ''), status, created_at
 	`, senderID, receiverID, req.Amount, req.Note).Scan(

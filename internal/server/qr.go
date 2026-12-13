@@ -386,7 +386,7 @@ func (h *QRHandler) pay(w http.ResponseWriter, r *http.Request) {
 	var payment Payment
 	if err := tx.QueryRow(ctx, `
 		INSERT INTO transactions (sender_id, receiver_id, amount, type, note, status, qr_id, idempotency_key)
-		VALUES ($1, $2, $3, 'QR_PAYMENT', NULLIF($4, ''), 'SUCCESS', $5, NULLIF($6, ''))
+		VALUES ($1, $2, $3, 'QR_PAYMENT', NULLIF($4, ''), 'SUCCESS', $5, COALESCE(NULLIF($6, ''), gen_random_uuid()::text))
 		RETURNING transaction_id::text, sender_id::text, receiver_id::text, amount, type,
 		          COALESCE(note, ''), status, COALESCE(qr_id::text, ''), created_at
 	`, senderID, qr.OwnerID, payAmount, req.Note, qr.QRID, req.IdempotencyKey).Scan(

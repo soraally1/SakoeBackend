@@ -262,8 +262,8 @@ func (h *SplitBillHandler) create(w http.ResponseWriter, r *http.Request) {
 
 			var txID string
 			if err := tx.QueryRow(ctx, `
-				INSERT INTO transactions (sender_id, receiver_id, amount, type, note, status, split_id)
-				VALUES ($1, $2, $3, 'SPLIT_BILL', NULLIF($4, ''), 'SUCCESS', $5)
+				INSERT INTO transactions (sender_id, receiver_id, amount, type, note, status, split_id, idempotency_key)
+				VALUES ($1, $2, $3, 'SPLIT_BILL', NULLIF($4, ''), 'SUCCESS', $5, gen_random_uuid()::text)
 				RETURNING transaction_id::text
 			`, rp.userID, receiverID, rp.amount, req.Note, sb.SplitID).Scan(&txID); err != nil {
 				writeJSON(w, http.StatusInternalServerError, errorResponse{"failed to record split bill transaction"})
@@ -685,7 +685,7 @@ func (h *SplitBillHandler) payShare(w http.ResponseWriter, r *http.Request) {
 	var payment Payment
 	if err := tx.QueryRow(ctx, `
 		INSERT INTO transactions (sender_id, receiver_id, amount, type, note, status, split_id, idempotency_key)
-		VALUES ($1, $2, $3, 'SPLIT_BILL', NULLIF($4, ''), 'SUCCESS', $5, NULLIF($6, ''))
+		VALUES ($1, $2, $3, 'SPLIT_BILL', NULLIF($4, ''), 'SUCCESS', $5, COALESCE(NULLIF($6, ''), gen_random_uuid()::text))
 		RETURNING transaction_id::text, sender_id::text, receiver_id::text, amount, type,
 		          COALESCE(note, ''), status, COALESCE(split_id::text, ''), created_at
 	`, senderID, receiverID, shareAmount, req.Note, splitID, req.IdempotencyKey).Scan(
