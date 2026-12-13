@@ -174,6 +174,51 @@ func (h *AuthHandler) login(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, AuthResponse{Token: token, User: user})
 }
 
+type ChangePasswordRequest struct {
+	CurrentPassword string `json:"current_password"`
+	NewPassword     string `json:"new_password"`
+}
+
+func (h *AuthHandler) changePassword(w http.ResponseWriter, r *http.Request) {
+	var req ChangePasswordRequest
+	if err := decodeJSON(w, r, &req); err != nil {
+		return
+	}
+	if req.CurrentPassword == "" || req.NewPassword == "" {
+		writeJSON(w, http.StatusBadRequest, errorResponse{"current_password and new_password are required"})
+		return
+	}
+	if len(req.NewPassword) < 8 {
+		writeJSON(w, http.StatusBadRequest, errorResponse{"password must be at least 8 characters"})
+		return
+	}
+
+	userID, _ := r.Context().Value(paymentUserIDKey{}).(string)
+	var existingHash string
+	if err := h.db.QueryRow(r.Context(), `SELECT password_hash FROM users WHERE user_id::text = $1`, userID).Scan(&existingHash); err != nil {
+		writeJSON(w, http.StatusUnauthorized, errorResponse{"account no longer exists"})
+		return
+	}
+	if err := bcrypt.CompareHashAndPassword([]byte(existingHash), []byte(req.CurrentPassword)); err != nil {
+		writeJSON(w, http.StatusUnauthorized, errorResponse{"current password is incorrect"})
+		return
+	}
+
+	newHash, err := bcrypt.GenerateFromPassword([]byte(req.NewPassword), bcrypt.DefaultCost)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, errorResponse{"failed to secure password"})
+		return
+	}
+	if _, err := h.db.Exec(r.Context(), `
+		UPDATE users SET password_hash = $1, updated_at = CURRENT_TIMESTAMP WHERE user_id::text = $2
+	`, string(newHash), userID); err != nil {
+		writeJSON(w, http.StatusInternalServerError, errorResponse{"failed to update password"})
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]string{"status": "password_updated"})
+}
+
 func (h *AuthHandler) createToken(user AuthUser) (string, error) {
 	claims := jwt.MapClaims{
 		"sub":   user.ID,
