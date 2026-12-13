@@ -6,8 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"math/big"
 	"net/http"
+	"net/smtp"
+	"os"
 	"strings"
 	"time"
 
@@ -245,6 +248,43 @@ type ResetPasswordConfirmInput struct {
 	NewPassword string `json:"new_password"`
 }
 
+func sendOTPEmail(toEmail, otp string) (bool, error) {
+	host := strings.TrimSpace(os.Getenv("SMTP_HOST"))
+	user := strings.TrimSpace(os.Getenv("SMTP_USER"))
+	pass := strings.TrimSpace(os.Getenv("SMTP_PASS"))
+	if host == "" || user == "" || pass == "" {
+		return false, nil
+	}
+	port := strings.TrimSpace(os.Getenv("SMTP_PORT"))
+	if port == "" {
+		port = "587"
+	}
+	from := strings.TrimSpace(os.Getenv("SMTP_FROM"))
+	if from == "" {
+		from = user
+	}
+
+	subject := "Kode OTP Reset Password Sakoe"
+	body := fmt.Sprintf(
+		"Halo,\r\n\r\nKode OTP untuk reset password akun Sakoe kamu adalah:\r\n\r\n%s\r\n\r\nKode ini berlaku selama 5 menit. Jangan bagikan kode ini kepada siapa pun.\r\n\r\nSalam,\r\nTim Sakoe",
+		otp,
+	)
+	msg := []byte(
+		"From: " + from + "\r\n" +
+			"To: " + toEmail + "\r\n" +
+			"Subject: " + subject + "\r\n" +
+			"MIME-Version: 1.0\r\n" +
+			"Content-Type: text/plain; charset=\"UTF-8\"\r\n\r\n" +
+			body + "\r\n",
+	)
+
+	auth := smtp.PlainAuth("", user, pass, host)
+	if err := smtp.SendMail(host+":"+port, auth, from, []string{toEmail}, msg); err != nil {
+		return true, err
+	}
+	return true, nil
+}
+
 func (h *AuthHandler) requestPasswordReset(w http.ResponseWriter, r *http.Request) {
 	var req ResetPasswordRequestInput
 	if err := decodeJSON(w, r, &req); err != nil {
@@ -281,11 +321,23 @@ func (h *AuthHandler) requestPasswordReset(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{
+	emailConfigured, mailErr := sendOTPEmail(email, otp)
+	if mailErr != nil {
+		log.Printf("Failed to send OTP email to %s: %v", email, mailErr)
+		writeJSON(w, http.StatusInternalServerError, errorResponse{"gagal mengirim email OTP, periksa konfigurasi SMTP"})
+		return
+	}
+
+	resp := map[string]any{
 		"status":             "otp_sent",
 		"expires_in_seconds": 300,
-		"otp_preview":        otp,
-	})
+		"email_sent":         emailConfigured,
+	}
+	if !emailConfigured {
+		resp["otp_preview"] = otp
+	}
+
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (h *AuthHandler) verifyPasswordResetOTP(w http.ResponseWriter, r *http.Request) {
