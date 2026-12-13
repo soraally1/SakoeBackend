@@ -26,6 +26,7 @@ type CreateSplitBillRequest struct {
 	ReceiverID       string                  `json:"receiver_id"`
 	ReceiverUsername string                  `json:"receiver_username"`
 	Email            string                  `json:"email"`
+	TotalAmount      int64                   `json:"total_amount"`
 	Participants     []SplitParticipantInput `json:"participants"`
 	ConfirmNow       bool                    `json:"confirm_now"`
 	Note             string                  `json:"note"`
@@ -139,8 +140,12 @@ func (h *SplitBillHandler) create(w http.ResponseWriter, r *http.Request) {
 	const maxInt64 = int64(1<<63 - 1)
 
 	for _, p := range req.Participants {
-		if p.Amount <= 0 {
+		if req.ConfirmNow && p.Amount <= 0 {
 			writeJSON(w, http.StatusBadRequest, errorResponse{"participant amount must be greater than zero"})
+			return
+		}
+		if p.Amount < 0 {
+			writeJSON(w, http.StatusBadRequest, errorResponse{"participant amount cannot be negative"})
 			return
 		}
 		uid, uname, pCode, pMsg := lookupUserInTx(ctx, tx, p.UserID, p.Username, p.Email)
@@ -167,6 +172,13 @@ func (h *SplitBillHandler) create(w http.ResponseWriter, r *http.Request) {
 			username: uname,
 			amount:   p.Amount,
 		})
+	}
+	if req.TotalAmount > 0 {
+		totalAmount = req.TotalAmount
+	}
+	if totalAmount <= 0 {
+		writeJSON(w, http.StatusBadRequest, errorResponse{"total_amount must be greater than zero"})
+		return
 	}
 
 	initialStatus := "PENDING"

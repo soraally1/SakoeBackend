@@ -430,6 +430,125 @@ func (h *AuthHandler) confirmPasswordReset(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusOK, map[string]string{"status": "password_reset"})
 }
 
+func sendRegisterOTPEmail(toEmail, otp string) (bool, error) {
+	host := strings.TrimSpace(os.Getenv("SMTP_HOST"))
+	user := strings.TrimSpace(os.Getenv("SMTP_USER"))
+	pass := strings.TrimSpace(os.Getenv("SMTP_PASS"))
+	if host == "" || user == "" || pass == "" {
+		return false, nil
+	}
+	port := strings.TrimSpace(os.Getenv("SMTP_PORT"))
+	if port == "" {
+		port = "587"
+	}
+	from := strings.TrimSpace(os.Getenv("SMTP_FROM"))
+	if from == "" {
+		from = user
+	}
+
+	subject := "Persetujuan Pembuatan Akun Sakoe (Kode OTP)"
+	body := fmt.Sprintf(
+		"Halo,\r\n\r\nKode persetujuan (OTP) untuk membuat akun Sakoe kamu adalah:\r\n\r\n%s\r\n\r\nKode ini berlaku selama 5 menit. Jangan bagikan kode ini kepada siapa pun.\r\n\r\nSalam,\r\nTim Sakoe",
+		otp,
+	)
+	msg := []byte(
+		"From: " + from + "\r\n" +
+			"To: " + toEmail + "\r\n" +
+			"Subject: " + subject + "\r\n" +
+			"MIME-Version: 1.0\r\n" +
+			"Content-Type: text/plain; charset=\"UTF-8\"\r\n\r\n" +
+			body + "\r\n",
+	)
+
+	auth := smtp.PlainAuth("", user, pass, host)
+	if err := smtp.SendMail(host+":"+port, auth, from, []string{toEmail}, msg); err != nil {
+		return true, err
+	}
+	return true, nil
+}
+
+func (h *AuthHandler) requestRegisterOTP(w http.ResponseWriter, r *http.Request) {
+	var req ResetPasswordRequestInput
+	if err := decodeJSON(w, r, &req); err != nil {
+		return
+	}
+	email := strings.ToLower(strings.TrimSpace(req.Email))
+	if email == "" || !strings.Contains(email, "@") {
+		writeJSON(w, http.StatusBadRequest, errorResponse{"email tidak valid"})
+		return
+	}
+
+	var exists bool
+	if err := h.db.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM users WHERE email = $1)`, email).Scan(&exists); err != nil {
+		writeJSON(w, http.StatusInternalServerError, errorResponse{"gagal memeriksa email"})
+		return
+	}
+	if exists {
+		writeJSON(w, http.StatusConflict, errorResponse{"Email sudah terdaftar"})
+		return
+	}
+
+	otp, err := generateSixDigitOTP()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, errorResponse{"failed to generate OTP"})
+		return
+	}
+
+	expiresAt := time.Now().UTC().Add(5 * time.Minute)
+	if _, err := h.db.Exec(r.Context(), `
+		INSERT INTO email_verification_otps (email, otp_code, expires_at, used)
+		VALUES ($1, $2, $3, FALSE)
+	`, email, otp, expiresAt); err != nil {
+		writeJSON(w, http.StatusInternalServerError, errorResponse{"failed to save OTP"})
+		return
+	}
+
+	emailConfigured, mailErr := sendRegisterOTPEmail(email, otp)
+	if mailErr != nil {
+		log.Printf("Failed to send register OTP email to %s: %v", email, mailErr)
+		writeJSON(w, http.StatusInternalServerError, errorResponse{"gagal mengirim email persetujuan"})
+		return
+	}
+
+	resp := map[string]any{
+		"status":             "otp_sent",
+		"expires_in_seconds": 300,
+		"email_sent":         emailConfigured,
+	}
+	if !emailConfigured {
+		resp["otp_preview"] = otp
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (h *AuthHandler) verifyRegisterOTP(w http.ResponseWriter, r *http.Request) {
+	var req ResetPasswordVerifyInput
+	if err := decodeJSON(w, r, &req); err != nil {
+		return
+	}
+	email := strings.ToLower(strings.TrimSpace(req.Email))
+	otp := strings.TrimSpace(req.OTP)
+	if email == "" || otp == "" {
+		writeJSON(w, http.StatusBadRequest, errorResponse{"email and otp are required"})
+		return
+	}
+
+	var otpID string
+	if err := h.db.QueryRow(r.Context(), `
+		SELECT id::text
+		FROM email_verification_otps
+		WHERE email = $1 AND otp_code = $2 AND used = FALSE AND expires_at > CURRENT_TIMESTAMP
+		ORDER BY created_at DESC
+		LIMIT 1
+	`, email, otp).Scan(&otpID); err != nil {
+		writeJSON(w, http.StatusBadRequest, errorResponse{"Kode persetujuan (OTP) tidak sesuai"})
+		return
+	}
+
+	_, _ = h.db.Exec(r.Context(), `UPDATE email_verification_otps SET used = TRUE WHERE id = $1`, otpID)
+	writeJSON(w, http.StatusOK, map[string]string{"status": "email_verified"})
+}
+
 func (h *AuthHandler) createToken(user AuthUser) (string, error) {
 	claims := jwt.MapClaims{
 		"sub":   user.ID,

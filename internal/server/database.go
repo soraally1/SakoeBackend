@@ -199,6 +199,21 @@ func EnsureSchema(ctx context.Context, pool *pgxpool.Pool) error {
 		ALTER TABLE transactions ALTER COLUMN created_at SET DEFAULT CURRENT_TIMESTAMP;
 		ALTER TABLE transactions ALTER COLUMN idempotency_key SET DEFAULT gen_random_uuid()::text;
 
+		CREATE TABLE IF NOT EXISTS email_verification_otps (
+			id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+			email VARCHAR(255) NOT NULL,
+			otp_code VARCHAR(10) NOT NULL,
+			expires_at TIMESTAMP NOT NULL,
+			used BOOLEAN NOT NULL DEFAULT FALSE,
+			created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+		);
+
+		CREATE INDEX IF NOT EXISTS idx_email_verification_otps_email
+			ON email_verification_otps (email, created_at DESC);
+
+		ALTER TABLE split_participants DROP CONSTRAINT IF EXISTS split_participants_amount_check;
+		ALTER TABLE split_participants ADD CONSTRAINT split_participants_amount_check CHECK (amount >= 0);
+
 		CREATE TABLE IF NOT EXISTS password_reset_otps (
 			id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
 			user_id UUID NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
