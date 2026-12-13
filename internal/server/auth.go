@@ -383,7 +383,7 @@ func (h *AuthHandler) createToken(user AuthUser) (string, error) {
 		"sub":   user.ID,
 		"email": user.Email,
 		"role":  user.Role,
-		"exp":   time.Now().Add(24 * time.Hour).Unix(),
+		"exp":   time.Now().Add(7 * 24 * time.Hour).Unix(),
 		"iat":   time.Now().Unix(),
 	}
 
