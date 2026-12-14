@@ -25,6 +25,7 @@ type CreatePaymentRequest struct {
 	Email            string `json:"email"`
 	Amount           int64  `json:"amount"`
 	Note             string `json:"note"`
+	IdempotencyKey   string `json:"idempotency_key"`
 }
 
 type Payment struct {
@@ -91,6 +92,7 @@ func (h *PaymentHandler) create(w http.ResponseWriter, r *http.Request) {
 	req.ReceiverUsername = strings.TrimSpace(req.ReceiverUsername)
 	req.Email = strings.ToLower(strings.TrimSpace(req.Email))
 	req.Note = strings.TrimSpace(req.Note)
+	req.IdempotencyKey = strings.TrimSpace(req.IdempotencyKey)
 	selectorCount := 0
 	for _, selector := range []string{req.ReceiverID, req.ReceiverUsername, req.Email} {
 		if selector != "" {
@@ -110,6 +112,32 @@ func (h *PaymentHandler) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx)
+
+	if req.IdempotencyKey != "" {
+		var existing Payment
+		err := tx.QueryRow(ctx, `
+			SELECT transaction_id::text, sender_id::text, receiver_id::text, amount, type,
+			       COALESCE(note, ''), status, created_at
+			FROM transactions
+			WHERE idempotency_key = $1 AND sender_id::text = $2
+		`, req.IdempotencyKey, senderID).Scan(
+			&existing.ID, &existing.SenderID, &existing.ReceiverID, &existing.Amount,
+			&existing.Type, &existing.Note, &existing.Status, &existing.CreatedAt,
+		)
+		if err == nil {
+			var currentBalance int64
+			_ = tx.QueryRow(ctx, `SELECT balance FROM users WHERE user_id::text = $1`, senderID).Scan(&currentBalance)
+			writeJSON(w, http.StatusOK, map[string]any{
+				"payment":        existing,
+				"sender_balance": currentBalance,
+			})
+			return
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			writeJSON(w, http.StatusInternalServerError, errorResponse{"failed to verify idempotency key"})
+			return
+		}
+	}
 
 	receiverSelector := req.ReceiverID
 	receiverWhere := "(user_id::text = $1 OR sakoe_number = $1)"
@@ -207,10 +235,10 @@ func (h *PaymentHandler) create(w http.ResponseWriter, r *http.Request) {
 	var payment Payment
 	if err := tx.QueryRow(ctx, `
 		INSERT INTO transactions (sender_id, receiver_id, amount, type, note, status, idempotency_key)
-		VALUES ($1, $2, $3, 'DIRECT_PAYMENT', NULLIF($4, ''), 'SUCCESS', gen_random_uuid()::text)
+		VALUES ($1, $2, $3, 'DIRECT_PAYMENT', NULLIF($4, ''), 'SUCCESS', COALESCE(NULLIF($5, ''), gen_random_uuid()::text))
 		RETURNING transaction_id::text, sender_id::text, receiver_id::text, amount, type,
 		          COALESCE(note, ''), status, created_at
-	`, senderID, receiverID, req.Amount, req.Note).Scan(
+	`, senderID, receiverID, req.Amount, req.Note, req.IdempotencyKey).Scan(
 		&payment.ID, &payment.SenderID, &payment.ReceiverID, &payment.Amount,
 		&payment.Type, &payment.Note, &payment.Status, &payment.CreatedAt,
 	); err != nil {

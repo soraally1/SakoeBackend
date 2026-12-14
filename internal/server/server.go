@@ -45,6 +45,7 @@ func NewHandler(pool *pgxpool.Pool, jwtSecret []byte) http.Handler {
 	mux.HandleFunc("POST /api/auth/register/request-otp", auth.requestRegisterOTP)
 	mux.HandleFunc("POST /api/auth/register/verify-otp", auth.verifyRegisterOTP)
 	mux.HandleFunc("POST /api/auth/login", auth.login)
+	mux.HandleFunc("GET /api/auth/me", payments.requireAuth(auth.me))
 	mux.HandleFunc("POST /api/auth/change-password", payments.requireAuth(auth.changePassword))
 	mux.HandleFunc("POST /api/auth/reset-password/request", auth.requestPasswordReset)
 	mux.HandleFunc("POST /api/auth/reset-password/verify", auth.verifyPasswordResetOTP)

@@ -180,6 +180,33 @@ func (h *AuthHandler) login(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, AuthResponse{Token: token, User: user})
 }
 
+func (h *AuthHandler) me(w http.ResponseWriter, r *http.Request) {
+	userID, _ := r.Context().Value(paymentUserIDKey{}).(string)
+	var user AuthUser
+	err := h.db.QueryRow(r.Context(), `
+		SELECT user_id::text, COALESCE(sakoe_number, ''), username, email, role, is_merchant, balance
+		FROM users
+		WHERE user_id::text = $1
+	`, userID).Scan(
+		&user.ID,
+		&user.SakoeNumber,
+		&user.Username,
+		&user.Email,
+		&user.Role,
+		&user.IsMerchant,
+		&user.Balance,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		writeJSON(w, http.StatusUnauthorized, errorResponse{"account no longer exists"})
+		return
+	}
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, errorResponse{"failed to load profile"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"user": user})
+}
+
 type ChangePasswordRequest struct {
 	CurrentPassword string `json:"current_password"`
 	NewPassword     string `json:"new_password"`
